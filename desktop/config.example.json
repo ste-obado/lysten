@@ -1,7 +1,7 @@
 {
   "apiUrl": "https://api.your-domain.com",
-  "supabaseUrl": "https://lunfjjsfqyedllmwpunj.supabase.co",
-  "supabaseAnonKey": "YOUR-ANON-KEY    eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imx1bmZqanNmcXllZGxsbXdwdW5qIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTUxNDM0OTYsImV4cCI6MjExMDcxOTQ5Nn0.e6L6enJQq-B-wQMGS1ze3VhwCfDNejZ3SVO1lqjkMqM",
+  "supabaseUrl": "https://YOUR-PROJECT.supabase.co",
+  "supabaseAnonKey": "YOUR-ANON-KEY",
   "requireLogin": true,
   "devMode": false,
   "hotkeyText": "CommandOrControl+Shift+Space",
@@ -9,3 +9,4 @@
   "ocrLangs": "eng",
   "copyDelayMs": 160
 }
+

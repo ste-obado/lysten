@@ -8,7 +8,7 @@ contextBridge.exposeInMainWorld('lysten', {
   authState: invoke('auth:state'), signIn: invoke('auth:signin'), signUp: invoke('auth:signup'), signOut: invoke('auth:signout'),
   dev: invoke('dev'),
   me: invoke('me'), plans: invoke('plans'), checkout: invoke('checkout'),
-  act: invoke('act'), resize: invoke('resize'), openPanel: invoke('panel:open'), replace: invoke('replace'), copy: invoke('copy'), hide: invoke('hide'), setPinned: invoke('pin'),
+  act: invoke('act'), cancel: invoke('act:cancel'), undo: invoke('undo'), resize: invoke('resize'), openPanel: invoke('panel:open'), replace: invoke('replace'), copy: invoke('copy'), hide: invoke('hide'), setPinned: invoke('pin'),
   history: { list: invoke('history:list'), add: invoke('history:add'), clear: invoke('history:clear'),
     export: invoke('history:export'), import: invoke('history:import') },
   custom: { list: invoke('custom:list'), save: invoke('custom:save'), remove: invoke('custom:delete') },

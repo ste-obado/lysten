@@ -1,0 +1,208 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCard } from './useCard.js';
+import { LANGS, PRIMARY, REMAIN_LABEL, SCREEN, SCREEN_MORE, SIZE_NAME, WORK, WRITE, contextTip, oneLine, toPlain } from './lib.js';
+
+// ---------- icons (16px grid, drawn with currentColor so both themes work) ----------
+const Svg = ({ children, fill }) => <svg viewBox="0 0 16 16" aria-hidden="true" className={fill ? 'fill' : ''}>{children}</svg>;
+const PinIcon = () => <Svg><path d="M6 2h4l-.6 4.2L11.5 9h-7l2.1-2.8zM8 9v5" strokeLinejoin="round" /></Svg>;
+const CloseIcon = () => <Svg><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" strokeLinecap="round" /></Svg>;
+const ChevronIcon = () => <Svg><path d="M6 3.5L10.5 8 6 12.5" strokeLinecap="round" strokeLinejoin="round" /></Svg>;
+const SendIcon = () => <Svg><path d="M8 13V3.5M3.8 7.5L8 3.3l4.2 4.2" strokeLinecap="round" strokeLinejoin="round" /></Svg>;
+const StopIcon = () => <Svg fill><rect x="4" y="4" width="8" height="8" rx="1" /></Svg>;
+const SunIcon = () => <Svg><circle cx="8" cy="8" r="2.8" /><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1" strokeLinecap="round" /></Svg>;
+const MoonIcon = () => <Svg><path d="M13 9.6A5.4 5.4 0 0 1 6.4 3a5.4 5.4 0 1 0 6.6 6.6z" strokeLinejoin="round" /></Svg>;
+const DotsIcon = () => <Svg><path d="M3 8h.01M8 8h.01M13 8h.01" strokeLinecap="round" strokeWidth="2.6" /></Svg>;
+
+// ---------- pieces ----------
+function Header({ pinned, onPin, onClose }) {
+  return (
+    <header className="bar">
+      <div className="brand">
+        <img className="mark" src="../../assets/tray-dark.png" alt="" />
+        <span className="word">Lysten</span>
+      </div>
+      <div className="tools">
+        <button className="icon" aria-pressed={pinned} onClick={onPin} title="Keep this window open" aria-label="Keep window open"><PinIcon /></button>
+        <button className="icon" onClick={onClose} title="Close (Esc)" aria-label="Close"><CloseIcon /></button>
+      </div>
+    </header>
+  );
+}
+
+function ContextChip({ ctx }) {
+  const isScreen = ctx.source === 'screen';
+  const line = oneLine(ctx.text);
+  let body;
+  if (line) body = <span className="hl">{line}</span>;
+  else if (isScreen) body = <span className="muted">{ctx.confidence ? 'No text found on screen' : 'Reading the screen...'}</span>;
+  else body = <span className="muted">Nothing selected. Type a question below.</span>;
+  return (
+    <div className="ctx" title={ctx.text || undefined}>
+      {ctx.preview && <img className="thumb" src={ctx.preview} alt="Screenshot" />}
+      <span className="txt">{body}</span>
+      {isScreen && ctx.confidence > 0 && <span className="conf">{ctx.confidence}%</span>}
+    </div>
+  );
+}
+
+function ActionsFold({ s }) {
+  const { ctx, busy, actionsOpen, moreOpen, customs, prefs } = s;
+  const hasText = !!ctx.text.trim();
+  const isScreen = ctx.source === 'screen';
+  const btn = (id, label, extra) => <button key={id} className="btn" disabled={busy} onClick={() => s.run(id, extra)}>{label}</button>;
+  const group = (key, items) => <div className="group" key={key}>{items}</div>;
+
+  const rows = [];
+  if (hasText) rows.push(group('primary', PRIMARY.map(([id, label]) => btn(id, label))));
+  if (hasText && ctx.source === 'selection') rows.push(group('write', WRITE.map(([id, label]) => btn(id, label))));
+  if (isScreen) {
+    rows.push(group('screen', [
+      hasText && <button key="local" className="btn" onClick={s.showLocal}>Extract text (free)</button>,
+      ...SCREEN.map(([id, label]) => btn(id, label, { visual: true })),
+    ]));
+  }
+  const toggleMore = <button key="more" className="btn quiet" aria-expanded={moreOpen} onClick={s.toggleMore}>{moreOpen ? 'Less' : 'More'}</button>;
+
+  return (
+    <section className="actions">
+      <button className="fold" aria-expanded={actionsOpen} aria-controls="actions-body" disabled={busy} onClick={s.toggleActions}>
+        <ChevronIcon /><span>Actions</span>
+      </button>
+      {actionsOpen && (
+        <div id="actions-body" className="actions-body">
+          {rows}
+          <div className="group">{toggleMore}</div>
+          {moreOpen && (
+            <>
+              {hasText && group('work', WORK.map(([id, label]) => btn(id, label)))}
+              {hasText && customs.length > 0 && group('custom', customs.map((c) => (
+                <button key={c.id} className="btn" disabled={busy} onClick={() => s.run('custom', { instruction: c.prompt, name: c.name })}>{c.name}</button>)))}
+              {hasText && (
+                <label className="lang">Translate to
+                  <select value={prefs.lang} onChange={(e) => s.setLang(e.target.value)}>{LANGS.map((n) => <option key={n}>{n}</option>)}</select>
+                </label>
+              )}
+              {isScreen && group('screen-more', SCREEN_MORE.map(([id, label]) => btn(id, label, { visual: true })))}
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Thread({ s }) {
+  const { thread, busy, copiedKey } = s;
+  const ref = useRef(null); const stick = useRef(true);
+  useLayoutEffect(() => { const el = ref.current; if (el && stick.current) el.scrollTop = el.scrollHeight; }, [thread]);
+  if (!thread.length) return null;
+  const lastAi = [...thread].reverse().find((m) => m.kind === 'ai');
+  const onScroll = (e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; };
+  return (
+    <div className="thread" ref={ref} onScroll={onScroll} role="log" aria-busy={busy}>
+      {thread.map((m) => {
+        if (m.kind === 'user') return <div key={m.key} className="bubble">{m.text}</div>;
+        const settled = m.status !== 'streaming';
+        return (
+          <div key={m.key} className="reply">
+            <div className={`answer${m.status === 'streaming' ? ' streaming' : ''}`}>{toPlain(m.text)}</div>
+            {m.status === 'stopped' && <span className="tag">Stopped</span>}
+            {m === lastAi && settled && (
+              <div className="tools-row">
+                <button className="mini" onClick={() => s.copy(m)} aria-label="Copy as plain text">{copiedKey === m.key ? 'Copied' : 'Copy'}</button>
+                {m.canRegen && <button className="mini" onClick={s.regenerate}>Regenerate</button>}
+                {m.canReplace && m.status === 'done' && <button className="mini solid" onClick={() => s.replace(m)}>Replace selection</button>}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function Notice({ notice }) {
+  if (!notice) return null;
+  return (
+    <div className={`note${notice.kind === 'error' ? ' error' : ''}`} role="status">
+      <span>{notice.text}</span>
+      {notice.action && <button className="btn" onClick={notice.action.fn}>{notice.action.label}</button>}
+    </div>
+  );
+}
+
+function Composer({ s }) {
+  const [q, setQ] = useState('');
+  const input = useRef(null);
+  useEffect(() => { input.current?.focus(); }, [s.focusTick, s.busy]);
+  const send = () => { const v = q.trim(); if (!v || s.busy) return; setQ(''); s.ask(v); };
+  const onKey = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } };
+  const placeholder = s.thread.length ? 'Ask a follow-up' : s.ctx.text ? 'Ask about this' : 'Ask anything';
+  return (
+    <div className="composer">
+      <input ref={input} type="text" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey}
+        placeholder={placeholder} aria-label="Your question" autoComplete="off" />
+      {s.busy
+        ? <button className="send" onClick={s.stop} aria-label="Stop" title="Stop"><StopIcon /></button>
+        : <button className="send" onClick={send} disabled={!q.trim()} aria-label="Send" title="Send (Enter)"><SendIcon /></button>}
+    </div>
+  );
+}
+
+function MetaBar({ s }) {
+  const { remaining, tier, dev, prefs, effectiveDark } = s;
+  const first = remaining && (remaining.text_day ? ['text_day', remaining.text_day] : Object.entries(remaining)[0]);
+  const parts = [];
+  if (dev) parts.push('DEV');
+  if (tier) parts.push(tier.charAt(0).toUpperCase() + tier.slice(1));
+  const counter = first ? `${first[1].left} ${REMAIN_LABEL[first[0]] || first[0]}` : '';
+  const all = remaining ? Object.entries(remaining).map(([k, v]) => `${v.left} ${REMAIN_LABEL[k] || k}`).join('\n') : '';
+  return (
+    <footer className="meta">
+      <button className={`remain${first && first[1].left <= 3 ? ' low' : ''}`} onClick={() => s.openPanel('plan')} title={all || 'Plans'}>
+        {[parts.join(' '), counter].filter(Boolean).join(' · ') || 'Plans'}
+      </button>
+      <div className="meta-tools">
+        <button className="icon" onClick={s.cycleSize} title={`Text size: ${SIZE_NAME[prefs.textSize]}`} aria-label={`Text size: ${SIZE_NAME[prefs.textSize]}. Change`}>
+          <span className="aa" data-size={prefs.textSize}>Aa</span>
+        </button>
+        <button className="icon" onClick={s.toggleTheme} title={effectiveDark ? 'Switch to light mode' : 'Switch to dark mode'} aria-label={effectiveDark ? 'Switch to light mode' : 'Switch to dark mode'}>
+          {effectiveDark ? <SunIcon /> : <MoonIcon />}
+        </button>
+        <button className="icon" onClick={() => s.openPanel('history')} title="History, plans and settings" aria-label="Open history, plans and settings"><DotsIcon /></button>
+      </div>
+    </footer>
+  );
+}
+
+// ---------- the card ----------
+export default function Card() {
+  const s = useCard();
+  const hasText = !!s.ctx.text.trim();
+  const canAct = hasText || s.ctx.source === 'screen';
+  const tip = contextTip(s.ctx);
+
+  return (
+    <div className="card" data-actions={s.actionsOpen ? 'open' : 'closed'}>
+      <Header pinned={s.pinned} onPin={s.togglePin} onClose={s.close} />
+      {!s.loggedIn ? (
+        <div className="signin">
+          <p>Sign in to use Lysten.</p>
+          <button className="btn primary" onClick={() => s.openPanel('history')}>Sign in</button>
+        </div>
+      ) : (
+        <>
+          <ContextChip ctx={s.ctx} />
+          {tip && <p className="note">{tip}</p>}
+          {canAct && <ActionsFold s={s} />}
+          <Thread s={s} />
+          <Notice notice={s.notice} />
+          {s.dev && s.debug && <p className="debug">{s.debug.cached ? 'dev: served from cache, no AI call'
+            : `dev: ${s.debug.model}, ${s.debug.source}, first word ${s.debug.first_token_ms} ms, total ${s.debug.total_ms} ms`}</p>}
+          <Composer s={s} />
+        </>
+      )}
+      <MetaBar s={s} />
+    </div>
+  );
+}

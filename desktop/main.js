@@ -33,7 +33,10 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
   win.setMenuBarVisibility(false);
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'), { query: { mode: 'popup' } });
+  // The React card (card/dist, built with `npm run card`). Falls back to the old popup if it has not been built.
+  const cardPage = path.join(__dirname, 'card', 'dist', 'index.html');
+  if (fs.existsSync(cardPage)) win.loadFile(cardPage);
+  else win.loadFile(path.join(__dirname, 'renderer', 'index.html'), { query: { mode: 'popup' } });
   win.on('blur', () => { if (!pinned && !suspendHide && !overlay) win.hide(); });
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -186,6 +189,7 @@ function visualPayload() {
 }
 
 // ---------- IPC ----------
+const running = new Map(); // request id -> AbortController, so the Stop button can cancel a streaming answer
 ipcMain.handle('act', async (_e, req) => {
   const body = {
     action: String(req.action), source: req.source || 'selection',
@@ -197,18 +201,29 @@ ipcMain.handle('act', async (_e, req) => {
     if (!lastShot) return { ok: false };
     body.source = 'screen_visual'; body.text = ''; body.image_b64 = visualPayload(); body.mime = 'image/jpeg';
   }
-  await api.stream('/v1/act', body, (ev) => { if (win && !win.isDestroyed()) win.webContents.send('act:event', { id: req.id, ...ev }); });
+  const ac = new AbortController();
+  running.set(req.id, ac);
+  try {
+    await api.stream('/v1/act', body, (ev) => { if (win && !win.isDestroyed()) win.webContents.send('act:event', { id: req.id, ...ev }); }, ac.signal);
+  } finally { running.delete(req.id); }
   return { ok: true };
 });
+ipcMain.handle('act:cancel', (_e, id) => { const ac = running.get(id); if (ac) ac.abort(); return true; });
 
 ipcMain.handle('replace', async (_e, text) => {
+  if (!keys.canAutomate()) { clipboard.writeText(String(text)); return false; } // card stays up and says "Copied"
   const prev = snapshotClipboard();
   clipboard.writeText(String(text));
   win.hide();           // focus returns to the app the text came from
   await sleep(200);
   const ok = keys.send('paste');
   if (ok) { await sleep(400); restoreClipboard(prev); }
+  if (win && !win.isDestroyed()) win.showInactive(); // bring the card back without taking focus, so it can offer Undo
   return ok;            // false -> text is left on the clipboard for the user to paste
+});
+ipcMain.handle('undo', async () => { // Ctrl+Z in the app the text was pasted into
+  win.hide(); await sleep(200);
+  return keys.send('undo');
 });
 ipcMain.handle('copy', (_e, text) => { clipboard.writeText(String(text)); return true; });
 ipcMain.handle('hide', () => { win.hide(); });
