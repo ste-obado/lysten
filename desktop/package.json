@@ -1,0 +1,61 @@
+{
+  "name": "lysten",
+  "version": "0.1.0",
+  "description": "Lysten AI Pointer",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win --publish never",
+    "dist:linux": "electron-builder --linux --publish never"
+  },
+  "dependencies": {
+    "tesseract.js": "^5.1.1"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.lysten.pointer",
+    "productName": "Lysten",
+    "files": [
+      "**/*",
+      "!config.example.json"
+    ],
+    "asarUnpack": [
+      "node_modules/tesseract.js/**",
+      "node_modules/tesseract.js-core/**"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Lysten-Setup.exe"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "icon": "assets/icon.png",
+      "category": "Utility"
+    },
+    "appImage": {
+      "artifactName": "Lysten.AppImage"
+    },
+    "deb": {
+      "artifactName": "lysten_amd64.deb",
+      "depends": [
+        "xdotool"
+      ]
+    }
+  },
+  "author": {
+    "name": "Lysten",
+    "email": "CHANGE-ME@example.com"
+  },
+  "homepage": "https://CHANGE-ME.example.com"
+}

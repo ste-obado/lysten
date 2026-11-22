@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Lysten</title>
+<style>
+  :root { --bg:#f4f5f6; --panel:#fff; --line:#d9dce0; --ink:#111317; --mute:#5c6470; --on-ink:#fff;
+          --display:"Bahnschrift","Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
+          --body:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14161a; --panel:#1c1f24; --line:#2c3037; --ink:#eceef1; --mute:#9aa1ab; --on-ink:#111317; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 var(--body); }
+  main { max-width: 760px; margin: 0 auto; padding: 48px 20px 64px; }
+  .brand { display:flex; align-items:center; gap:10px; font:600 22px var(--display); letter-spacing:.02em; }
+  .brand img { width:30px; height:30px; }
+  h1 { font:600 clamp(28px,5vw,40px)/1.15 var(--display); margin:28px 0 8px; }
+  .lead { color:var(--mute); max-width:56ch; margin:0 0 28px; }
+  .cards { display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:16px; }
+  .card { position:relative; background:var(--panel); border:1px solid var(--line); padding:20px 20px 18px 24px; }
+  .card::before { content:""; position:absolute; left:0; top:0; width:16px; height:16px; border-left:3px solid var(--ink); border-top:3px solid var(--ink); }
+  .card h2 { font:600 20px var(--display); margin:0 0 4px; }
+  .card .sub { color:var(--mute); margin:0 0 14px; font-size:14px; }
+  .badge { display:none; font-size:12px; border:1px solid var(--ink); border-radius:3px; padding:1px 6px; margin-left:8px; vertical-align:middle; }
+  .card.rec .badge { display:inline-block; }
+  .btns { display:flex; flex-wrap:wrap; gap:8px; }
+  a.btn { display:inline-block; padding:9px 14px; border:1px solid var(--ink); border-radius:3px; color:var(--ink); text-decoration:none; font-family:var(--display); }
+  a.btn.main { background:var(--ink); color:var(--on-ink); }
+  a.btn:hover { opacity:.85 } a.btn:focus-visible { outline:2px solid var(--ink); outline-offset:3px; }
+  details { margin-top:14px; font-size:14px; color:var(--mute); } summary { cursor:pointer; color:var(--ink); }
+  code { background:var(--bg); border:1px solid var(--line); border-radius:3px; padding:1px 5px; font-size:13px; word-break:break-all; }
+  .note { margin-top:28px; color:var(--mute); font-size:14px; }
+  #mobile { display:none; border-left:3px solid var(--ink); background:var(--panel); padding:8px 12px; margin-bottom:16px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">
+    <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tray-light.png"><img src="assets/tray-dark.png" alt=""></picture>
+    Lysten
+  </div>
+  <h1>Download Lysten</h1>
+  <p class="lead">Highlight text anywhere, press a shortcut, and get an answer, a rewrite or a summary right where you are working.</p>
+  <p id="mobile">Lysten runs on Windows and Linux computers. Open this page on your computer to download it.</p>
+
+  <div class="cards">
+    <section class="card" id="win">
+      <h2>Windows <span class="badge">For your computer</span></h2>
+      <p class="sub">Windows 10 or 11, 64-bit</p>
+      <div class="btns"><a class="btn main" id="winDl" href="#">Download for Windows</a></div>
+      <details><summary>If Windows shows a warning</summary>
+        <p>Lysten is new and not code-signed yet, so Windows SmartScreen may say it protected your PC. Choose <b>More info</b>, then <b>Run anyway</b>.</p>
+      </details>
+    </section>
+
+    <section class="card" id="linux">
+      <h2>Linux <span class="badge">For your computer</span></h2>
+      <p class="sub">64-bit. Works best on an X11 session.</p>
+      <div class="btns">
+        <a class="btn main" id="appDl" href="#">Download AppImage</a>
+        <a class="btn" id="debDl" href="#">Download .deb</a>
+      </div>
+      <details><summary>How to install</summary>
+        <p><b>.deb</b> (Ubuntu, Debian, Mint): <code>sudo apt install ./lysten_amd64.deb</code></p>
+        <p><b>AppImage</b> (any distro): <code>sudo apt install xdotool</code>, then <code>chmod +x Lysten.AppImage</code> and <code>./Lysten.AppImage</code>. Ubuntu 22.04 and newer also need <code>sudo apt install libfuse2</code>.</p>
+        <p>On Wayland, Lysten cannot press copy for you. Copy your text first, then press the shortcut.</p>
+      </details>
+    </section>
+  </div>
+
+  <p class="note">Shortcuts: Ctrl+Shift+Space acts on highlighted text. Ctrl+Shift+S reads text from the screen.</p>
+</main>
+<script>
+  // Set this to your GitHub repository. File names stay the same on every release,
+  // so these links never need updating when you publish a new version.
+  const RELEASES = "https://github.com/CHANGE-ME/CHANGE-ME/releases/latest/download";
+  document.getElementById("winDl").href = RELEASES + "/Lysten-Setup.exe";
+  document.getElementById("appDl").href = RELEASES + "/Lysten.AppImage";
+  document.getElementById("debDl").href = RELEASES + "/lysten_amd64.deb";
+
+  const ua = navigator.userAgent;
+  const os = /Windows/i.test(ua) ? "win" : /Android|iPhone|iPad|iPod/i.test(ua) ? "mobile"
+           : /Linux|X11/i.test(ua) && !/Mac/i.test(ua) ? "linux" : "other";
+  if (os === "win") document.getElementById("win").classList.add("rec");
+  if (os === "linux") document.getElementById("linux").classList.add("rec");
+  if (os === "mobile") document.getElementById("mobile").style.display = "block";
+  if (os === "linux") document.querySelector(".cards").append(document.getElementById("win")); // recommended first
+</script>
+</body>
+</html>

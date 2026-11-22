@@ -1,0 +1,42 @@
+# Push a tag like v0.1.0 -> builds the Windows installer and the Linux AppImage + .deb
+# and attaches them to a GitHub Release. The website links to the latest release.
+name: Release installers
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            script: dist:win
+          - os: ubuntu-latest
+            script: dist:linux
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Write app config (repository variables API_URL, SUPABASE_URL, SUPABASE_ANON_KEY)
+        shell: bash
+        env:
+          API_URL: ${{ vars.API_URL }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
+        run: |
+          node -e "const fs=require('fs');const c=JSON.parse(fs.readFileSync('config.example.json','utf8'));c.apiUrl=process.env.API_URL;c.supabaseUrl=process.env.SUPABASE_URL;c.supabaseAnonKey=process.env.SUPABASE_ANON_KEY;fs.writeFileSync('config.json',JSON.stringify(c,null,2))"
+      - run: npm install
+      - run: npm run ${{ matrix.script }}
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            desktop/dist/Lysten-Setup.exe
+            desktop/dist/Lysten.AppImage
+            desktop/dist/lysten_amd64.deb

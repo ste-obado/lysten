@@ -1,0 +1,312 @@
+const { app, BrowserWindow, globalShortcut, Tray, Menu, clipboard, screen, ipcMain, nativeImage,
+  desktopCapturer, shell, dialog, nativeTheme } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const keys = require('./lib/keys');
+const store = require('./lib/store');
+const api = require('./lib/api');
+const ocr = require('./lib/ocr');
+
+if (!app.requestSingleInstanceLock()) app.quit();
+
+const DEFAULTS = {
+  apiUrl: 'http://127.0.0.1:8000', supabaseUrl: '', supabaseAnonKey: '', requireLogin: true,
+  hotkeyText: 'CommandOrControl+Shift+Space', hotkeyScreen: 'CommandOrControl+Shift+S',
+  ocrLangs: 'eng', copyDelayMs: 160, devMode: false,
+};
+let cfg = DEFAULTS;
+try { cfg = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8')) }; } catch {}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const MAX_TEXT = 6000;
+
+let win = null, panelWin = null, tray = null, overlay = null, overlayInfo = null;
+const POPUP_W = 380;
+let lastShot = null;          // nativeImage of the last screenshot region (for visual analysis)
+let pinned = false, suspendHide = 0, quitting = false;
+
+// ---------- window: created once, hidden, so the hotkey only has to show it ----------
+function createWindow() {
+  win = new BrowserWindow({
+    width: POPUP_W, height: 260, useContentSize: true, show: false, frame: false, alwaysOnTop: true, resizable: false,
+    skipTaskbar: true, backgroundColor: nativeTheme.shouldUseDarkColors ? '#14161a' : '#f4f5f6',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+  });
+  win.setMenuBarVisibility(false);
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'), { query: { mode: 'popup' } });
+  win.on('blur', () => { if (!pinned && !suspendHide && !overlay) win.hide(); });
+  win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+}
+
+// The page reports its content height; the popup window follows it (and stays on screen).
+ipcMain.handle('resize', (_e, h) => {
+  if (!win || win.isDestroyed()) return;
+  const height = Math.max(120, Math.min(520, Math.round(h)));
+  const b = win.getContentBounds();
+  const wa = screen.getDisplayMatching(b).workArea;
+  let y = b.y;
+  if (y + height > wa.y + wa.height) y = Math.max(wa.y, wa.y + wa.height - height - 8);
+  win.setResizable(true); // Linux ignores programmatic resizing while resizable is false
+  win.setContentBounds({ x: b.x, y, width: POPUP_W, height });
+  win.setResizable(false);
+});
+
+// The bigger window: history, custom actions, plans, dev tools.
+function openPanel(tab) {
+  if (!panelWin || panelWin.isDestroyed()) {
+    panelWin = new BrowserWindow({
+      width: 640, height: 540, minWidth: 460, minHeight: 420, title: 'Lysten', autoHideMenuBar: true,
+      icon: path.join(__dirname, 'assets', 'icon.png'),
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#14161a' : '#f4f5f6',
+      webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+    });
+    panelWin.setMenuBarVisibility(false);
+    panelWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    panelWin.webContents.on('will-navigate', (e) => e.preventDefault());
+    panelWin.on('closed', () => { panelWin = null; });
+    panelWin.webContents.once('did-finish-load', () => panelWin && panelWin.webContents.send('panel:tab', tab));
+    panelWin.loadFile(path.join(__dirname, 'renderer', 'index.html'), { query: { mode: 'panel' } });
+  } else {
+    if (panelWin.isMinimized()) panelWin.restore();
+    panelWin.show(); panelWin.focus();
+    panelWin.webContents.send('panel:tab', tab);
+  }
+  if (win && win.isVisible()) win.hide();
+}
+ipcMain.handle('panel:open', (_e, tab) => { openPanel(['history', 'mine', 'plan', 'dev'].includes(tab) ? tab : 'history'); });
+
+function placeNearCursor() {
+  const pt = screen.getCursorScreenPoint();
+  const wa = screen.getDisplayNearestPoint(pt).workArea;
+  const [w, h] = win.getSize();
+  let x = pt.x + 12, y = pt.y + 16;
+  if (x + w > wa.x + wa.width) x = wa.x + wa.width - w - 8;
+  if (y + h > wa.y + wa.height) y = wa.y + wa.height - h - 8;
+  win.setPosition(Math.max(wa.x, x), Math.max(wa.y, y), false);
+}
+function present(payload) {
+  placeNearCursor();
+  win.show(); win.focus();
+  win.webContents.send('ctx', payload);
+}
+
+// ---------- clipboard helpers ----------
+function snapshotClipboard() {
+  const image = clipboard.readImage();
+  return { text: clipboard.readText(), html: clipboard.readHTML(), rtf: clipboard.readRTF(), image: image.isEmpty() ? null : image };
+}
+function restoreClipboard(p) {
+  if (!p.text && !p.html && !p.rtf && !p.image) { clipboard.clear(); return; }
+  const data = {};
+  if (p.text) data.text = p.text;
+  if (p.html) data.html = p.html;
+  if (p.rtf) data.rtf = p.rtf;
+  if (p.image) data.image = p.image;
+  clipboard.write(data);
+}
+
+// Press the hotkey -> copy the highlighted text -> put the user's clipboard back.
+async function captureSelection() {
+  // No keystroke automation here (Wayland, or xdotool missing): use what the user already copied.
+  if (!keys.canAutomate()) return clipboard.readText().slice(0, MAX_TEXT);
+  const prev = snapshotClipboard();
+  clipboard.writeText('');
+  await sleep(cfg.copyDelayMs); // let the user release the hotkey modifiers, or Ctrl+Shift+C is sent
+  if (!keys.send('copy')) { restoreClipboard(prev); return ''; }
+  let text = '';
+  for (let i = 0; i < 20 && !text; i++) { await sleep(25); text = clipboard.readText(); }
+  restoreClipboard(prev);
+  return text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) : text;
+}
+
+async function onTextHotkey() {
+  if (win.isVisible()) { win.hide(); return; }
+  const text = (await captureSelection()).trim();
+  lastShot = null;
+  present({ text, source: text ? 'selection' : 'typed', copyFailed: !text, manual: !keys.canAutomate() });
+}
+
+// ---------- screenshot: drag a region, read it locally with OCR ----------
+async function onScreenHotkey() {
+  if (overlay) return;
+  const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  win.hide();
+  await sleep(120);
+  const sf = d.scaleFactor;
+  let sources;
+  try {
+    sources = await desktopCapturer.getSources({ types: ['screen'],
+      thumbnailSize: { width: Math.round(d.bounds.width * sf), height: Math.round(d.bounds.height * sf) } });
+  } catch { return; }
+  const src = sources.find((s) => s.display_id === String(d.id)) || sources[0];
+  if (!src) return;
+  overlayInfo = { img: src.thumbnail, d };
+  overlay = new BrowserWindow({
+    x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height, frame: false, alwaysOnTop: true,
+    skipTaskbar: true, resizable: false, movable: false, fullscreenable: false, show: false, enableLargerThanScreen: true,
+    webPreferences: { preload: path.join(__dirname, 'renderer', 'select-preload.js'), contextIsolation: true },
+  });
+  overlay.setAlwaysOnTop(true, 'screen-saver');
+  overlay.on('closed', () => { overlay = null; overlayInfo = null; });
+  await overlay.loadFile(path.join(__dirname, 'renderer', 'select.html'));
+  overlay.webContents.send('shot', src.thumbnail.toDataURL());
+  overlay.show(); overlay.focus();
+}
+
+function closeOverlay() { if (overlay) { const o = overlay; overlay = null; o.close(); } }
+ipcMain.on('select:cancel', closeOverlay);
+ipcMain.on('select:done', async (_e, rect) => {
+  const info = overlayInfo;
+  closeOverlay();
+  if (!info) return;
+  const ratio = info.img.getSize().width / rect.viewW;
+  const crop = info.img.crop({ x: Math.round(rect.x * ratio), y: Math.round(rect.y * ratio),
+    width: Math.max(1, Math.round(rect.w * ratio)), height: Math.max(1, Math.round(rect.h * ratio)) });
+  lastShot = crop;
+  placeNearCursor(); win.show(); win.focus();
+  win.webContents.send('shot:busy', { preview: crop.resize({ width: Math.min(380, crop.getSize().width) }).toDataURL() });
+  // Small crops read badly; upscale them before OCR.
+  const s = crop.getSize();
+  const forOcr = s.width < 900 ? crop.resize({ width: s.width * 2, quality: 'best' }) : crop;
+  let result = { text: '', confidence: 0 };
+  try { result = await ocr.recognize(forOcr.toPNG(), cfg.ocrLangs); } catch {}
+  win.webContents.send('ctx', {
+    text: result.text.slice(0, MAX_TEXT), source: 'screen', confidence: result.confidence,
+    preview: crop.resize({ width: Math.min(380, s.width) }).toDataURL(),
+  });
+});
+
+function visualPayload() {
+  let img = lastShot;
+  const w = img.getSize().width;
+  if (w > 1568) img = img.resize({ width: 1568 }); // fewer image tokens, same readability
+  return img.toJPEG(80).toString('base64');
+}
+
+// ---------- IPC ----------
+ipcMain.handle('act', async (_e, req) => {
+  const body = {
+    action: String(req.action), source: req.source || 'selection',
+    text: String(req.text || '').slice(0, MAX_TEXT), instruction: String(req.instruction || '').slice(0, 500),
+    language: String(req.language || 'English').slice(0, 30),
+    history: (req.history || []).slice(-6).map((m) => ({ role: m.role, content: String(m.content).slice(0, 2000) })),
+  };
+  if (req.useImage) {
+    if (!lastShot) return { ok: false };
+    body.source = 'screen_visual'; body.text = ''; body.image_b64 = visualPayload(); body.mime = 'image/jpeg';
+  }
+  await api.stream('/v1/act', body, (ev) => { if (win && !win.isDestroyed()) win.webContents.send('act:event', { id: req.id, ...ev }); });
+  return { ok: true };
+});
+
+ipcMain.handle('replace', async (_e, text) => {
+  const prev = snapshotClipboard();
+  clipboard.writeText(String(text));
+  win.hide();           // focus returns to the app the text came from
+  await sleep(200);
+  const ok = keys.send('paste');
+  if (ok) { await sleep(400); restoreClipboard(prev); }
+  return ok;            // false -> text is left on the clipboard for the user to paste
+});
+ipcMain.handle('copy', (_e, text) => { clipboard.writeText(String(text)); return true; });
+ipcMain.handle('hide', () => { win.hide(); });
+ipcMain.handle('pin', (_e, v) => { pinned = !!v; return pinned; });
+
+// Dev tools: only reachable when config.json has devMode true, and the server still refuses unless DEV_MODE is on.
+ipcMain.handle('dev', (_e, req) => {
+  if (!cfg.devMode || !/^\/dev\/[a-z-]+$/.test(String(req && req.route))) return { ok: false, error: 'Dev mode is off.' };
+  return req.method === 'GET' ? api.getJson(req.route) : api.postJson(req.route, req.body || {});
+});
+
+ipcMain.handle('auth:state', () => api.authState());
+ipcMain.handle('auth:signin', async (_e, { email, password }) => { try { return { ok: true, ...(await api.signIn(email, password)) }; } catch (e) { return { ok: false, error: e.message }; } });
+ipcMain.handle('auth:signup', async (_e, { email, password }) => { try { return { ok: true, ...(await api.signUp(email, password)) }; } catch (e) { return { ok: false, error: e.message }; } });
+ipcMain.handle('auth:signout', () => { api.signOut(); return true; });
+ipcMain.handle('me', () => api.getJson('/me'));
+ipcMain.handle('plans', () => api.getJson('/plans'));
+ipcMain.handle('checkout', async (_e, plan) => {
+  const r = await api.postJson('/payments/checkout', { plan });
+  if (r.ok) {
+    try { const u = new URL(r.data.authorization_url); if (u.protocol === 'https:') await shell.openExternal(u.href); } catch {}
+  }
+  return r;
+});
+
+ipcMain.handle('history:list', () => store.histList());
+ipcMain.handle('history:add', (_e, e) => { store.histAdd(e); return true; });
+ipcMain.handle('history:clear', () => { store.histClear(); return true; });
+async function withDialog(fn) { suspendHide++; try { return await fn(); } finally { suspendHide--; } }
+ipcMain.handle('history:export', (e) => withDialog(async () => {
+  const r = await dialog.showSaveDialog(BrowserWindow.fromWebContents(e.sender), { defaultPath: 'lysten-history.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
+  if (r.canceled || !r.filePath) return { ok: false };
+  fs.writeFileSync(r.filePath, JSON.stringify(store.histList(), null, 2));
+  return { ok: true };
+}));
+ipcMain.handle('history:import', (e) => withDialog(async () => {
+  const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), { properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] });
+  if (r.canceled || !r.filePaths[0]) return { ok: false };
+  try { return { ok: true, count: store.histImport(JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8'))) }; }
+  catch (e) { return { ok: false, error: e.message }; }
+}));
+
+ipcMain.handle('custom:list', () => store.customList());
+ipcMain.handle('custom:save', (_e, a) => { try { return { ok: true, list: store.customSave(a) }; } catch (e) { return { ok: false, error: e.message }; } });
+ipcMain.handle('custom:delete', (_e, id) => store.customDelete(id));
+
+function applySettings(s) {
+  nativeTheme.themeSource = s.theme;
+  app.setLoginItemSettings({ openAtLogin: !!s.autostart });
+}
+ipcMain.handle('settings:get', () => store.settingsGet());
+ipcMain.handle('settings:set', (_e, patch) => { const s = store.settingsSet(patch); applySettings(s); refreshTray(); return s; });
+
+ipcMain.handle('revision', async (_e, kind) => {
+  const items = store.histList().filter((h) => h.input && h.output).slice(0, 10)
+    .map((h) => ({ text: h.input.slice(0, 1500), answer: h.output.slice(0, 1500) }));
+  if (!items.length) return { ok: false, error: 'Use Lysten on some study text first, then build a revision pack.' };
+  return api.postJson('/v1/revision-pack', { kind: kind === 'quiz' ? 'quiz' : 'flashcards', items });
+});
+
+// ---------- tray ----------
+function trayIcon() {
+  const f = nativeTheme.shouldUseDarkColors ? 'tray-light.png' : 'tray-dark.png';
+  return nativeImage.createFromPath(path.join(__dirname, 'assets', f)).resize({ width: 18, height: 18 });
+}
+function refreshTray() {
+  if (!tray) return;
+  tray.setImage(trayIcon());
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open Lysten', click: () => present({ text: '', source: 'typed', copyFailed: false }) },
+    { label: 'Read the screen', click: () => onScreenHotkey() },
+    { label: 'History, plans and settings', click: () => openPanel('history') },
+    { type: 'separator' },
+    ...(process.platform === 'win32' ? [{ label: 'Start with Windows', type: 'checkbox', checked: !!store.settingsGet().autostart,
+      click: (i) => { const s = store.settingsSet({ autostart: i.checked }); applySettings(s); } }] : []),
+    { label: 'Quit Lysten', click: () => { quitting = true; app.quit(); } },
+  ]));
+}
+
+app.whenReady().then(() => {
+  api.init(cfg);
+  applySettings(store.settingsGet());
+  createWindow();
+  tray = new Tray(trayIcon());
+  tray.setToolTip('Lysten');
+  tray.on('click', () => present({ text: '', source: 'typed', copyFailed: false }));
+  nativeTheme.on('updated', refreshTray);
+  refreshTray();
+
+  const ok1 = globalShortcut.register(cfg.hotkeyText, onTextHotkey);
+  const ok2 = globalShortcut.register(cfg.hotkeyScreen, onScreenHotkey);
+  if (!ok1 || !ok2) dialog.showErrorBox('Lysten', 'A shortcut is already used by another app. Change it in config.json.');
+
+  keys.warm();        // start the keystroke helper now so the first hotkey is instant
+  ocr.warm(cfg.ocrLangs);
+});
+
+app.on('second-instance', () => present({ text: '', source: 'typed', copyFailed: false }));
+app.on('window-all-closed', (e) => e.preventDefault());
+app.on('before-quit', () => { quitting = true; });
+app.on('will-quit', () => { globalShortcut.unregisterAll(); keys.dispose(); ocr.dispose(); });

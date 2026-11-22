@@ -1,0 +1,20 @@
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redis-data:/data]
+  api:
+    build: ./backend
+    restart: unless-stopped
+    env_file: ./backend/.env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      ENV: prod
+      AUTH_DISABLED: "false"
+      DEV_MODE: "false"
+      DEV_FAKE_LLM: "false"
+    depends_on: [redis]
+    ports: ["8000:8000"]
+volumes:
+  redis-data:

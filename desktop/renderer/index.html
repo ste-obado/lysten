@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'">
+<title>Lysten</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header id="bar">
+  <div class="brand">
+    <img class="mark light-only" src="../assets/tray-dark.png" alt="">
+    <img class="mark dark-only" src="../assets/tray-light.png" alt="">
+    <span class="word">Lysten</span>
+    <span id="tier" class="tier"></span>
+    <span id="devTag" class="tier" hidden>DEV</span>
+  </div>
+  <div class="tools">
+    <button id="menuBtn" class="icon" title="History, plans and settings" aria-label="Open history, plans and settings"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h.01M8 8h.01M13 8h.01" stroke-linecap="round" stroke-width="2.6"/></svg></button>
+    <button id="pin" class="icon" title="Keep this window open" aria-label="Keep window open" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2h4l-.6 4.2L11.5 9h-7l2.1-2.8zM8 9v5" stroke-linejoin="round"/></svg></button>
+    <button id="theme" class="icon" title="Switch light or dark">Theme</button>
+    <button id="close" class="icon" title="Close (Esc)" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke-linecap="round"/></svg></button>
+  </div>
+</header>
+
+<section id="login" class="login" hidden>
+  <img class="logo light-only" src="../assets/logo.png" alt="Lysten">
+  <img class="logo dark-only" src="../assets/logo.png" alt="Lysten">
+  <label>Email <input id="email" type="email" autocomplete="username"></label>
+  <label>Password <input id="password" type="password" autocomplete="current-password"></label>
+  <div class="row">
+    <button id="signin" class="primary">Sign in</button>
+    <button id="signup">Create account</button>
+  </div>
+  <p id="loginMsg" class="msg" role="status"></p>
+</section>
+
+<main id="app" hidden>
+  <nav id="tabs" role="tablist">
+    <button role="tab" data-tab="ask" aria-selected="true">Ask</button>
+    <button role="tab" data-tab="history" aria-selected="false">History</button>
+    <button role="tab" data-tab="mine" aria-selected="false">My actions</button>
+    <button role="tab" data-tab="plan" aria-selected="false">Plan</button>
+    <button role="tab" data-tab="dev" id="devTab" aria-selected="false" hidden>Dev</button>
+  </nav>
+
+  <section id="ask" class="panel">
+    <div id="context" class="context"></div>
+    <div id="tip" class="tip" hidden></div>
+    <div id="chips" class="chips"></div>
+    <div id="answerWrap" class="answer" hidden>
+      <div id="answer" aria-live="polite"></div>
+      <div class="row">
+        <button id="copy">Copy</button>
+        <button id="replace" class="primary" hidden>Replace selection</button>
+      </div>
+    </div>
+    <div id="debug" class="debug" hidden></div>
+    <div id="banner" class="banner" hidden></div>
+  </section>
+
+  <section id="history" class="panel" hidden>
+    <div class="row wrap">
+      <button id="hExport">Export</button><button id="hImport">Import</button><button id="hClear">Clear</button>
+      <span class="grow"></span>
+      <button id="hCards">Flashcards</button><button id="hQuiz">Quiz</button>
+    </div>
+    <div id="revision"></div>
+    <div id="histList" class="list"></div>
+  </section>
+
+  <section id="mine" class="panel" hidden>
+    <p class="hint">Save a prompt once and it becomes a button in Ask.</p>
+    <label>Name <input id="cName" maxlength="30" placeholder="Explain like a first-year"></label>
+    <label>Prompt <textarea id="cPrompt" maxlength="500" rows="3" placeholder="Explain this the way a first-year student would understand."></textarea></label>
+    <div class="row"><button id="cSave" class="primary">Save action</button></div>
+    <p id="cMsg" class="msg" role="status"></p>
+    <div id="cList" class="list"></div>
+  </section>
+
+  <section id="plan" class="panel" hidden>
+    <p id="planNow" class="hint"></p>
+    <div id="planList" class="list"></div>
+    <p id="planMsg" class="msg" role="status"></p>
+    <div class="row"><button id="signout">Sign out</button><label class="check"><input id="autostart" type="checkbox"> Start with Windows</label></div>
+  </section>
+
+  <section id="dev" class="panel" hidden>
+    <p class="hint">Testing tools. They only work while the server runs with DEV_MODE=true, and never in production.</p>
+    <div id="devState" class="devstate"></div>
+    <h3 class="sub">Switch tier (no payment)</h3>
+    <div class="row wrap">
+      <button data-dev-tier="free">Free</button><button data-dev-tier="student">Student</button><button data-dev-tier="pro">Pro</button>
+    </div>
+    <h3 class="sub">Usage</h3>
+    <div class="row wrap"><button id="devReset">Reset today's and this week's usage</button></div>
+    <h3 class="sub">Payments</h3>
+    <div class="row wrap">
+      <select id="devPlan" aria-label="Plan to simulate"></select>
+      <button id="devPay">Simulate successful payment</button>
+    </div>
+    <p id="devMsg" class="msg" role="status"></p>
+  </section>
+
+  <footer id="foot">
+    <div class="ask-row">
+      <input id="q" type="text" autocomplete="off" placeholder="Ask a follow-up... (Enter)">
+      <button id="send" class="primary">Ask</button>
+    </div>
+    <div id="remain" class="remain"></div>
+  </footer>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
