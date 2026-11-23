@@ -4,6 +4,8 @@ const path = require('path');
 const fs = require('fs');
 const keys = require('./lib/keys');
 const store = require('./lib/store');
+const doc = require('./lib/doc');
+const os = require('os');
 const api = require('./lib/api');
 const ocr = require('./lib/ocr');
 
@@ -20,24 +22,65 @@ try { cfg = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(path.join(__dirname, 'c
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MAX_TEXT = 6000;
 
-let win = null, tray = null, overlay = null, overlayInfo = null;
+let win = null, panelWin = null, tray = null, overlay = null, overlayInfo = null;
+const POPUP_W = 380;
 let lastShot = null;          // nativeImage of the last screenshot region (for visual analysis)
 let pinned = false, suspendHide = 0, quitting = false;
 
 // ---------- window: created once, hidden, so the hotkey only has to show it ----------
 function createWindow() {
   win = new BrowserWindow({
-    width: 440, height: 620, minWidth: 380, minHeight: 420, show: false, frame: false, alwaysOnTop: true,
+    width: POPUP_W, height: 260, useContentSize: true, show: false, frame: false, alwaysOnTop: true, resizable: false,
     skipTaskbar: true, backgroundColor: nativeTheme.shouldUseDarkColors ? '#14161a' : '#f4f5f6',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
   win.setMenuBarVisibility(false);
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  // The React card (card/dist, built with `npm run card`). Falls back to the old popup if it has not been built.
+  const cardPage = path.join(__dirname, 'card', 'dist', 'index.html');
+  if (fs.existsSync(cardPage)) win.loadFile(cardPage);
+  else win.loadFile(path.join(__dirname, 'renderer', 'index.html'), { query: { mode: 'popup' } });
   win.on('blur', () => { if (!pinned && !suspendHide && !overlay) win.hide(); });
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
 }
+
+// The page reports its content height; the popup window follows it (and stays on screen).
+ipcMain.handle('resize', (_e, h) => {
+  if (!win || win.isDestroyed()) return;
+  const height = Math.max(120, Math.min(520, Math.round(h)));
+  const b = win.getContentBounds();
+  const wa = screen.getDisplayMatching(b).workArea;
+  let y = b.y;
+  if (y + height > wa.y + wa.height) y = Math.max(wa.y, wa.y + wa.height - height - 8);
+  win.setResizable(true); // Linux ignores programmatic resizing while resizable is false
+  win.setContentBounds({ x: b.x, y, width: POPUP_W, height });
+  win.setResizable(false);
+});
+
+// The bigger window: history, custom actions, plans, dev tools.
+function openPanel(tab) {
+  if (!panelWin || panelWin.isDestroyed()) {
+    panelWin = new BrowserWindow({
+      width: 640, height: 540, minWidth: 460, minHeight: 420, title: 'Lysten', autoHideMenuBar: true,
+      icon: path.join(__dirname, 'assets', 'icon.png'),
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#14161a' : '#f4f5f6',
+      webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+    });
+    panelWin.setMenuBarVisibility(false);
+    panelWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    panelWin.webContents.on('will-navigate', (e) => e.preventDefault());
+    panelWin.on('closed', () => { panelWin = null; });
+    panelWin.webContents.once('did-finish-load', () => panelWin && panelWin.webContents.send('panel:tab', tab));
+    panelWin.loadFile(path.join(__dirname, 'renderer', 'index.html'), { query: { mode: 'panel' } });
+  } else {
+    if (panelWin.isMinimized()) panelWin.restore();
+    panelWin.show(); panelWin.focus();
+    panelWin.webContents.send('panel:tab', tab);
+  }
+  if (win && win.isVisible()) win.hide();
+}
+ipcMain.handle('panel:open', (_e, tab) => { openPanel(['history', 'mine', 'plan', 'dev'].includes(tab) ? tab : 'history'); });
 
 function placeNearCursor() {
   const pt = screen.getCursorScreenPoint();
@@ -148,6 +191,7 @@ function visualPayload() {
 }
 
 // ---------- IPC ----------
+const running = new Map(); // request id -> AbortController, so the Stop button can cancel a streaming answer
 ipcMain.handle('act', async (_e, req) => {
   const body = {
     action: String(req.action), source: req.source || 'selection',
@@ -159,18 +203,41 @@ ipcMain.handle('act', async (_e, req) => {
     if (!lastShot) return { ok: false };
     body.source = 'screen_visual'; body.text = ''; body.image_b64 = visualPayload(); body.mime = 'image/jpeg';
   }
-  await api.stream('/v1/act', body, (ev) => { if (win && !win.isDestroyed()) win.webContents.send('act:event', { id: req.id, ...ev }); });
-  return { ok: true };
+  const ac = new AbortController();
+  running.set(req.id, ac);
+  try {
+    await api.stream('/v1/act', body, (ev) => { if (win && !win.isDestroyed()) win.webContents.send('act:event', { id: req.id, ...ev }); }, ac.signal);
+    return { ok: true };
+  } catch (err) {
+    // Keep an unexpected main-process failure from leaving the React card stuck in "streaming".
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('act:event', {
+        id: req.id,
+        type: 'error',
+        message: 'Something went wrong while processing your request. Please try again.',
+      });
+    }
+    return { ok: false, error: 'The request could not be completed.' };
+  } finally {
+    running.delete(req.id);
+  }
 });
+ipcMain.handle('act:cancel', (_e, id) => { const ac = running.get(id); if (ac) ac.abort(); return true; });
 
 ipcMain.handle('replace', async (_e, text) => {
+  if (!keys.canAutomate()) { clipboard.writeText(String(text)); return false; } // card stays up and says "Copied"
   const prev = snapshotClipboard();
   clipboard.writeText(String(text));
   win.hide();           // focus returns to the app the text came from
   await sleep(200);
   const ok = keys.send('paste');
   if (ok) { await sleep(400); restoreClipboard(prev); }
+  if (win && !win.isDestroyed()) win.showInactive(); // bring the card back without taking focus, so it can offer Undo
   return ok;            // false -> text is left on the clipboard for the user to paste
+});
+ipcMain.handle('undo', async () => { // Ctrl+Z in the app the text was pasted into
+  win.hide(); await sleep(200);
+  return keys.send('undo');
 });
 ipcMain.handle('copy', (_e, text) => { clipboard.writeText(String(text)); return true; });
 ipcMain.handle('hide', () => { win.hide(); });
@@ -198,16 +265,59 @@ ipcMain.handle('checkout', async (_e, plan) => {
 
 ipcMain.handle('history:list', () => store.histList());
 ipcMain.handle('history:add', (_e, e) => { store.histAdd(e); return true; });
-ipcMain.handle('history:clear', () => { store.histClear(); return true; });
+ipcMain.handle('history:clear', () => { store.histClear(); store.chatsClear(); return true; });
+ipcMain.handle('chats:list', () => store.chatsList());
+ipcMain.handle('chats:get', (_e, id) => store.chatGet(String(id)));
+ipcMain.handle('chats:save', (_e, c) => store.chatSave(c));
+ipcMain.handle('chats:delete', (_e, id) => store.chatDelete(String(id)));
+// Continue a saved chat: bring the card up next to the pointer with that conversation loaded.
+ipcMain.handle('chats:resume', (_e, id) => {
+  const c = store.chatGet(String(id));
+  if (!c || c.full || !win || win.isDestroyed()) return false;
+  placeNearCursor();
+  win.show(); win.focus();
+  win.webContents.send('chat:resume', c);
+  return true;
+});
 async function withDialog(fn) { suspendHide++; try { return await fn(); } finally { suspendHide--; } }
-ipcMain.handle('history:export', () => withDialog(async () => {
-  const r = await dialog.showSaveDialog(win, { defaultPath: 'lysten-history.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
+ipcMain.handle('history:export', (e) => withDialog(async () => {
+  const r = await dialog.showSaveDialog(BrowserWindow.fromWebContents(e.sender), { defaultPath: 'lysten-history.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
   if (r.canceled || !r.filePath) return { ok: false };
   fs.writeFileSync(r.filePath, JSON.stringify(store.histList(), null, 2));
   return { ok: true };
 }));
-ipcMain.handle('history:import', () => withDialog(async () => {
-  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] });
+// ---------- documents: save text as Word or PDF ----------
+const savedDocs = new Set(); // only files Lysten itself just wrote can be revealed
+async function pdfFromHtml(html) {
+  const tmp = path.join(os.tmpdir(), `lysten-${Date.now()}.html`);
+  fs.writeFileSync(tmp, html);
+  const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
+  try {
+    await w.loadFile(tmp);
+    return await w.webContents.printToPDF({ pageSize: 'A4', margins: { top: 0.8, bottom: 0.8, left: 0.9, right: 0.9 } });
+  } finally { w.destroy(); fs.rm(tmp, () => {}); }
+}
+ipcMain.handle('doc:save', (e, req) => withDialog(async () => {
+  const format = req && req.format;
+  const text = String((req && req.text) || '');
+  if (format !== 'docx' && format !== 'pdf') return { ok: false, error: 'Unknown format.' };
+  if (!text.trim()) return { ok: false, error: 'There is no text to save.' };
+  const blocks = doc.parse(text);
+  const r = await dialog.showSaveDialog(BrowserWindow.fromWebContents(e.sender), {
+    defaultPath: path.join(app.getPath('downloads'), `${doc.fileName(blocks)}.${format}`),
+    filters: [format === 'pdf' ? { name: 'PDF', extensions: ['pdf'] } : { name: 'Word document', extensions: ['docx'] }],
+  });
+  if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+  try {
+    fs.writeFileSync(r.filePath, format === 'docx' ? await doc.toDocx(blocks) : await pdfFromHtml(doc.toHtml(blocks)));
+    savedDocs.add(r.filePath);
+    return { ok: true, path: r.filePath };
+  } catch { return { ok: false, error: 'Could not create the file. Try another folder.' }; }
+}));
+ipcMain.handle('doc:show', (_e, p) => { if (savedDocs.has(p)) shell.showItemInFolder(p); return true; });
+
+ipcMain.handle('history:import', (e) => withDialog(async () => {
+  const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), { properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] });
   if (r.canceled || !r.filePaths[0]) return { ok: false };
   try { return { ok: true, count: store.histImport(JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8'))) }; }
   catch (e) { return { ok: false, error: e.message }; }
@@ -242,6 +352,7 @@ function refreshTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open Lysten', click: () => present({ text: '', source: 'typed', copyFailed: false }) },
     { label: 'Read the screen', click: () => onScreenHotkey() },
+    { label: 'History, plans and settings', click: () => openPanel('history') },
     { type: 'separator' },
     ...(process.platform === 'win32' ? [{ label: 'Start with Windows', type: 'checkbox', checked: !!store.settingsGet().autostart,
       click: (i) => { const s = store.settingsSet({ autostart: i.checked }); applySettings(s); } }] : []),
