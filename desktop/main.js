@@ -4,6 +4,8 @@ const path = require('path');
 const fs = require('fs');
 const keys = require('./lib/keys');
 const store = require('./lib/store');
+const doc = require('./lib/doc');
+const os = require('os');
 const api = require('./lib/api');
 const ocr = require('./lib/ocr');
 
@@ -251,7 +253,20 @@ ipcMain.handle('checkout', async (_e, plan) => {
 
 ipcMain.handle('history:list', () => store.histList());
 ipcMain.handle('history:add', (_e, e) => { store.histAdd(e); return true; });
-ipcMain.handle('history:clear', () => { store.histClear(); return true; });
+ipcMain.handle('history:clear', () => { store.histClear(); store.chatsClear(); return true; });
+ipcMain.handle('chats:list', () => store.chatsList());
+ipcMain.handle('chats:get', (_e, id) => store.chatGet(String(id)));
+ipcMain.handle('chats:save', (_e, c) => store.chatSave(c));
+ipcMain.handle('chats:delete', (_e, id) => store.chatDelete(String(id)));
+// Continue a saved chat: bring the card up next to the pointer with that conversation loaded.
+ipcMain.handle('chats:resume', (_e, id) => {
+  const c = store.chatGet(String(id));
+  if (!c || c.full || !win || win.isDestroyed()) return false;
+  placeNearCursor();
+  win.show(); win.focus();
+  win.webContents.send('chat:resume', c);
+  return true;
+});
 async function withDialog(fn) { suspendHide++; try { return await fn(); } finally { suspendHide--; } }
 ipcMain.handle('history:export', (e) => withDialog(async () => {
   const r = await dialog.showSaveDialog(BrowserWindow.fromWebContents(e.sender), { defaultPath: 'lysten-history.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
@@ -259,6 +274,36 @@ ipcMain.handle('history:export', (e) => withDialog(async () => {
   fs.writeFileSync(r.filePath, JSON.stringify(store.histList(), null, 2));
   return { ok: true };
 }));
+// ---------- documents: save text as Word or PDF ----------
+const savedDocs = new Set(); // only files Lysten itself just wrote can be revealed
+async function pdfFromHtml(html) {
+  const tmp = path.join(os.tmpdir(), `lysten-${Date.now()}.html`);
+  fs.writeFileSync(tmp, html);
+  const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
+  try {
+    await w.loadFile(tmp);
+    return await w.webContents.printToPDF({ pageSize: 'A4', margins: { top: 0.8, bottom: 0.8, left: 0.9, right: 0.9 } });
+  } finally { w.destroy(); fs.rm(tmp, () => {}); }
+}
+ipcMain.handle('doc:save', (e, req) => withDialog(async () => {
+  const format = req && req.format;
+  const text = String((req && req.text) || '');
+  if (format !== 'docx' && format !== 'pdf') return { ok: false, error: 'Unknown format.' };
+  if (!text.trim()) return { ok: false, error: 'There is no text to save.' };
+  const blocks = doc.parse(text);
+  const r = await dialog.showSaveDialog(BrowserWindow.fromWebContents(e.sender), {
+    defaultPath: path.join(app.getPath('downloads'), `${doc.fileName(blocks)}.${format}`),
+    filters: [format === 'pdf' ? { name: 'PDF', extensions: ['pdf'] } : { name: 'Word document', extensions: ['docx'] }],
+  });
+  if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+  try {
+    fs.writeFileSync(r.filePath, format === 'docx' ? await doc.toDocx(blocks) : await pdfFromHtml(doc.toHtml(blocks)));
+    savedDocs.add(r.filePath);
+    return { ok: true, path: r.filePath };
+  } catch { return { ok: false, error: 'Could not create the file. Try another folder.' }; }
+}));
+ipcMain.handle('doc:show', (_e, p) => { if (savedDocs.has(p)) shell.showItemInFolder(p); return true; });
+
 ipcMain.handle('history:import', (e) => withDialog(async () => {
   const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), { properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] });
   if (r.canceled || !r.filePaths[0]) return { ok: false };

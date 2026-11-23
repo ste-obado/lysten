@@ -54,6 +54,12 @@ function ActionsFold({ s }) {
 
   const rows = [];
   if (hasText) rows.push(group('primary', PRIMARY.map(([id, label]) => btn(id, label))));
+  if (hasText) rows.push(
+    <div className="group" key="docs">
+      <span className="glabel">Save as</span>
+      <button className="btn" disabled={busy} onClick={() => s.saveDoc('docx', ctx.text)}>Word</button>
+      <button className="btn" disabled={busy} onClick={() => s.saveDoc('pdf', ctx.text)}>PDF</button>
+    </div>);
   if (hasText && ctx.source === 'selection') rows.push(group('write', WRITE.map(([id, label]) => btn(id, label))));
   if (isScreen) {
     rows.push(group('screen', [
@@ -102,6 +108,13 @@ function Thread({ s }) {
     <div className="thread" ref={ref} onScroll={onScroll} role="log" aria-busy={busy}>
       {thread.map((m) => {
         if (m.kind === 'user') return <div key={m.key} className="bubble">{m.text}</div>;
+        if (m.kind === 'divider') {
+          return (
+            <div key={m.key} className="divider" role="separator">
+              {m.link ? <button onClick={() => s.openPanel('history')} title="Open the previous chat in History">{m.text}</button> : <span>{m.text}</span>}
+            </div>
+          );
+        }
         const settled = m.status !== 'streaming';
         return (
           <div key={m.key} className="reply">
@@ -111,6 +124,8 @@ function Thread({ s }) {
               <div className="tools-row">
                 <button className="mini" onClick={() => s.copy(m)} aria-label="Copy as plain text">{copiedKey === m.key ? 'Copied' : 'Copy'}</button>
                 {m.canRegen && <button className="mini" onClick={s.regenerate}>Regenerate</button>}
+                <button className="mini" onClick={() => s.saveDoc('docx', m.text)} aria-label="Save answer as a Word document">Word</button>
+                <button className="mini" onClick={() => s.saveDoc('pdf', m.text)} aria-label="Save answer as a PDF">PDF</button>
                 {m.canReplace && m.status === 'done' && <button className="mini solid" onClick={() => s.replace(m)}>Replace selection</button>}
               </div>
             )}

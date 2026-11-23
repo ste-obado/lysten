@@ -16,6 +16,10 @@ export const REMAIN_LABEL = {
   visual_week: 'visual analyses left this week',
 };
 
+// A chat holds up to CHAT_CAP exchanges. A new highlight continues the chat if the last answer was
+// under IDLE_MS ago; a full chat is followed by a new one linked to it.
+export const CHAT_CAP = 8;
+export const IDLE_MS = 10 * 60 * 1000;
 export const SIZES = ['sm', 'md', 'lg'];
 export const SIZE_NAME = { sm: 'Small', md: 'Medium', lg: 'Large' };
 

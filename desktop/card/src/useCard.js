@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { LABEL, REPLACE, SIZES, toPlain } from './lib.js';
+import { CHAT_CAP, IDLE_MS, LABEL, REPLACE, SIZES, oneLine, toPlain } from './lib.js';
 
 const L = window.lysten;
 const EMPTY = { text: '', source: 'typed', confidence: 0, preview: null, copyFailed: false, manual: false };
@@ -10,6 +10,17 @@ function applyPrefs({ theme, textSize }) {
   if (theme === 'dark' || theme === 'light') root.dataset.theme = theme; else delete root.dataset.theme;
   root.dataset.size = textSize;
 }
+
+const newId = () => `${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+// carry = the last two exchanges of the chat this one continues. They go to the model but are not shown or counted.
+const freshChat = (parent) => ({
+  id: newId(), created: Date.now(), last: Date.now(), parentId: parent ? parent.id : undefined, title: '', source: '', turns: 0, full: false,
+  carry: parent ? parent.messages.filter((m) => m.role !== 'divider').slice(-4).map(({ role, content }) => ({ role, content })) : [],
+  messages: parent ? [{ role: 'divider', text: `Continued from: ${parent.title || 'previous chat'}`, link: parent.id }] : [],
+});
+const threadOf = (messages) => messages.map((m, i) => (m.role === 'divider' ? { key: `r${i}`, kind: 'divider', text: m.text, link: m.link }
+  : m.role === 'user' ? { key: `r${i}`, kind: 'user', text: m.label || m.content }
+  : { key: `r${i}`, kind: 'ai', id: -1 - i, text: m.content, status: 'done', canReplace: false, canRegen: false }));
 
 let wired = false; // L.on() has no "off", so the listeners are attached exactly once
 
@@ -35,7 +46,11 @@ export function useCard() {
   // Refs hold what the long-lived event handlers need to read without going stale.
   const ctxRef = useRef(ctx); const busyRef = useRef(false); const langRef = useRef('English');
   const pinnedRef = useRef(false);
-  const seq = useRef(0); const runRef = useRef(null); const lastRun = useRef(null); const convo = useRef([]);
+  const seq = useRef(0); const runRef = useRef(null); const lastRun = useRef(null);
+  const chat = useRef(freshChat()); // the conversation the card is showing
+  const convoOf = () => [...chat.current.carry, ...chat.current.messages.filter((m) => m.role !== 'divider').map(({ role, content }) => ({ role, content }))].slice(-6);
+  const startChat = (parent) => { chat.current = freshChat(parent); setThread(threadOf(chat.current.messages)); };
+  const rollNeeded = () => { const c = chat.current; return c.turns > 0 && (c.full || Date.now() - c.last > IDLE_MS); };
   const undoTimer = useRef(0);
 
   const setBusyBoth = (v) => { busyRef.current = v; setBusy(v); };
@@ -66,9 +81,17 @@ export function useCard() {
   const newContext = useCallback((next) => {
     clearUndoTimer();
     if (busyRef.current && runRef.current) L.cancel(runRef.current.id);
-    runRef.current = null; lastRun.current = null; convo.current = [];
+    runRef.current = null; lastRun.current = null;
+    const prev = ctxRef.current;
     ctxRef.current = next; setCtx(next);
-    setThread([]); setNotice(null); setDebug(null); setActionsOpen(false); setMoreOpen(false); setBusyBoth(false);
+    const c = chat.current;
+    if (rollNeeded()) startChat(c.full ? c : null);          // full -> a linked chat; idle -> a fresh one
+    else if (c.turns === 0) setThread(threadOf(c.messages)); // nothing worth keeping yet
+    else if (next.text !== prev.text || next.source !== prev.source) { // same chat, new selection
+      const text = oneLine(next.text).slice(0, 80) || (next.source === 'screen' ? 'Screenshot' : '');
+      if (text) { c.messages.push({ role: 'divider', text }); setThread((t) => [...t, { key: `d${++seq.current}`, kind: 'divider', text }]); }
+    }
+    setNotice(null); setDebug(null); setActionsOpen(false); setMoreOpen(false); setBusyBoth(false);
     setFocusTick((n) => n + 1);
     loadPrefs(); checkAuth().then((ok) => ok && refreshMe());
   }, [loadPrefs, checkAuth, refreshMe]);
@@ -86,8 +109,13 @@ export function useCard() {
       : opts.name || LABEL[action] || action;
 
     clearUndoTimer();
-    lastRun.current = { action, opts, chatPushed: false };
-    runRef.current = { id, action, source, text: '', input: isChat ? opts.instruction : c.text };
+    if (rollNeeded()) startChat(chat.current.full ? chat.current : null);
+    if (chat.current.turns === 0 && !chat.current.title) {
+      chat.current.title = (isChat ? label : `${label}: ${oneLine(c.text)}`).slice(0, 60);
+      chat.current.source = c.text.slice(0, 300);
+    }
+    lastRun.current = { action, opts, pushed: false };
+    runRef.current = { id, action, source, label, text: '', input: isChat ? opts.instruction : c.text };
     setNotice(null); setDebug(null); setActionsOpen(false); // the actions row stays collapsed while an answer streams
     setThread((t) => [...t,
       { key: `u${id}`, kind: 'user', text: label },
@@ -95,7 +123,7 @@ export function useCard() {
     setBusyBoth(true);
 
     const res = await L.act({ id, action, source, text: c.text, instruction: opts.instruction || '', language: langRef.current,
-      useImage: visual, history: isChat ? convo.current : [] });
+      useImage: visual, history: isChat ? convoOf() : [] });
     if (res && res.ok === false) {
       dropTurn(id); runRef.current = null; setBusyBoth(false);
       setNotice({ kind: 'error', text: 'No screenshot to analyse. Press Ctrl+Shift+S first.' });
@@ -111,10 +139,13 @@ export function useCard() {
       patch(cur.id, (m) => ({ ...m, status: 'done' })); setBusyBoth(false);
       setRemaining(ev.remaining); if (ev.tier) setTier(ev.tier); setDebug(ev.debug || null);
       L.history.add({ action: cur.action, input: cur.input, output: cur.text });
-      if (cur.action === 'chat') {
-        convo.current = [...convo.current, { role: 'user', content: cur.input }, { role: 'assistant', content: cur.text }].slice(-6);
-        if (lastRun.current) lastRun.current.chatPushed = true;
-      }
+      const ch = chat.current;
+      ch.messages.push({ role: 'user', label: cur.label, content: cur.action === 'chat' ? cur.input : `[${cur.label}] ${oneLine(cur.input).slice(0, 500)}` },
+        { role: 'assistant', content: cur.text });
+      ch.turns += 1; ch.last = Date.now(); ch.full = ch.turns >= CHAT_CAP;
+      if (lastRun.current) lastRun.current.pushed = true;
+      L.chats.save({ id: ch.id, created: ch.created, title: ch.title, source: ch.source, parentId: ch.parentId, turns: ch.turns, cap: CHAT_CAP, full: ch.full, messages: ch.messages });
+      if (ch.full) setNotice({ kind: 'info', text: `This chat is full (${CHAT_CAP} exchanges). Your next message starts a linked chat.` });
     } else if (ev.type === 'limit') {
       dropTurn(cur.id); runRef.current = null; setBusyBoth(false);
       const what = { text: 'text actions', shots: 'screenshots', visual: 'visual analyses' }[ev.counter] || 'actions';
@@ -150,7 +181,11 @@ export function useCard() {
   const regenerate = useCallback(() => {
     const last = lastRun.current;
     if (busyRef.current || !last) return;
-    if (last.action === 'chat' && last.chatPushed) convo.current = convo.current.slice(0, -2);
+    if (last.pushed) { // forget the exchange being redone
+      const ch = chat.current; const i = ch.messages.map((m) => m.role).lastIndexOf('assistant');
+      if (i > 0) { ch.messages.splice(i - 1, 2); ch.turns = Math.max(0, ch.turns - 1); ch.full = false; }
+    }
+    chat.current.last = Date.now();
     setThread((t) => { const i = t.map((m) => m.kind).lastIndexOf('user'); return i < 0 ? t : t.slice(0, i); });
     run(last.action, last.opts);
   }, [run]);
@@ -175,6 +210,15 @@ export function useCard() {
     undoTimer.current = setTimeout(() => { setNotice(null); if (!pinnedRef.current) L.hide(); }, 8000);
   }, []);
 
+  // Word / PDF: built on this computer, so it needs no server call and uses none of the daily limit.
+  const saveDoc = useCallback(async (format, text) => {
+    const r = await L.docSave({ format, text });
+    if (r.canceled) return;
+    if (!r.ok) { setNotice({ kind: 'error', text: r.error || 'Could not save the file.' }); return; }
+    clearUndoTimer();
+    setNotice({ kind: 'info', text: `Saved ${r.path.split(/[\\/]/).pop()}`, action: { label: 'Show', fn: () => L.docShow(r.path) } });
+  }, []);
+
   // ---------- preferences ----------
   const savePref = (patchObj) => {
     const next = { ...prefs, ...patchObj }; setPrefs(next); applyPrefs(next); L.settings.set(patchObj);
@@ -185,9 +229,22 @@ export function useCard() {
   const setLang = (lang) => { langRef.current = lang; savePref({ lang }); };
   const togglePin = async () => { const on = !pinnedRef.current; pinnedRef.current = on; setPinned(on); await L.setPinned(on); };
 
+  // Continue a saved chat (from History). It keeps its own selected text but cannot replace text in another app.
+  const resume = useCallback((saved) => {
+    clearUndoTimer();
+    if (busyRef.current && runRef.current) L.cancel(runRef.current.id);
+    runRef.current = null; lastRun.current = null;
+    chat.current = { ...saved, last: Date.now(), carry: [] };
+    const next = { ...EMPTY, text: saved.source || '', source: 'resumed' };
+    ctxRef.current = next; setCtx(next);
+    setThread(threadOf(saved.messages)); setNotice(null); setDebug(null); setActionsOpen(false); setMoreOpen(false); setBusyBoth(false);
+    setFocusTick((n) => n + 1);
+    loadPrefs(); checkAuth().then((ok) => ok && refreshMe());
+  }, [loadPrefs, checkAuth, refreshMe]);
+
   // ---------- wiring (once) ----------
   const handlers = useRef({});
-  handlers.current = { newContext, onEvent };
+  handlers.current = { newContext, onEvent, resume };
   useEffect(() => {
     if (!wired) {
       wired = true;
@@ -195,6 +252,7 @@ export function useCard() {
         preview: p.preview || null, copyFailed: !!p.copyFailed, manual: !!p.manual }));
       L.on('shot:busy', (p) => { const next = { ...EMPTY, source: 'screen', preview: p.preview }; ctxRef.current = next; setCtx(next); });
       L.on('act:event', (ev) => handlers.current.onEvent(ev));
+      L.on('chat:resume', (c) => handlers.current.resume(c));
     }
     const onKey = (e) => { if (e.key === 'Escape') L.hide(); };
     const onScheme = (e) => setSystemDark(e.matches);
@@ -212,7 +270,7 @@ export function useCard() {
     actionsOpen: actionsOpen && !busy, moreOpen, effectiveDark,
     toggleActions: () => { if (!busyRef.current) setActionsOpen((v) => !v); },
     toggleMore: () => setMoreOpen((v) => !v),
-    run, ask, showLocal, stop, regenerate, copy, replace, undo, toggleTheme, cycleSize, setLang, togglePin,
+    run, ask, showLocal, saveDoc, stop, regenerate, copy, replace, undo, toggleTheme, cycleSize, setLang, togglePin,
     close: () => L.hide(), openPanel: (tab) => L.openPanel(tab),
   };
 }

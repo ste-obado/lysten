@@ -189,7 +189,35 @@ L.on('shot:busy', (p) => {
 
 // ---------- history ----------
 const fmt = (ts) => new Date(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+// Chats: each one is a conversation of up to 8 exchanges. A chat that is not full can be continued in the card.
+async function renderChats() {
+  const box = $('chatList'); clear(box);
+  const chats = await L.chats.list();
+  box.append(el('h3', { class: 'sub' }, 'Chats'));
+  if (!chats.length) { box.append(el('p', { class: 'hint' }, 'No chats yet. Highlight some text and ask something.')); return; }
+  chats.slice(0, 50).forEach((c) => {
+    const body = el('div', { class: 'body', hidden: '' });
+    const read = async () => {
+      if (!body.hidden) { body.hidden = true; return; }
+      const full = await L.chats.get(c.id); clear(body);
+      (full ? full.messages : []).forEach((m) => {
+        if (m.role === 'divider') body.append(el('div', { class: 'meta' }, `--- ${m.text} ---`));
+        else body.append(el('div', {}, `${m.role === 'user' ? 'You: ' : ''}${m.role === 'user' ? (m.label || m.content) : m.content}`));
+      });
+      body.hidden = false;
+    };
+    const buttons = [el('button', { onclick: read }, 'Read')];
+    if (!c.full) buttons.push(el('button', { onclick: (e) => { L.chats.resume(c.id); flash(e.target, 'Opened'); } }, 'Continue'));
+    buttons.push(el('button', { onclick: async () => { await L.chats.remove(c.id); renderChats(); } }, 'Delete'));
+    const rows = [el('div', { class: 'meta' }, `${fmt(c.ts)}  ${c.full ? `Full, ${c.cap} of ${c.cap}` : `${c.turns} of ${c.cap} used`}`),
+      el('div', {}, c.title)];
+    if (c.parentTitle) rows.push(el('div', { class: 'meta' }, `Continued from: ${c.parentTitle}`));
+    box.append(el('div', {}, rows, body, el('div', { class: 'row' }, buttons)));
+  });
+  box.append(el('h3', { class: 'sub' }, 'All answers'));
+}
 async function renderHistory() {
+  renderChats();
   const list = $('histList'); clear(list);
   const items = await L.history.list();
   if (!items.length) { list.append(el('p', { class: 'hint' }, 'Nothing here yet. Your answers are saved on this device only.')); return; }

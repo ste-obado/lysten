@@ -13,6 +13,7 @@ window.lysten = {
   custom: { list: async () => [{ id: 'c1', name: 'Explain like a first-year', prompt: 'Explain simply.' }] },
   settings: { get: async () => ({ ...store }), set: async (p) => Object.assign(store, p) },
   history: { add: async () => true },
+  chats: { save: async () => true, list: async () => [], get: async () => null, remove: async () => true, resume: async () => true },
   act: async (req) => {
     const words = 'Photosynthesis is how plants turn sunlight, water and carbon dioxide into sugar and oxygen. It happens in the chloroplasts, where chlorophyll captures light. The sugar feeds the plant, and the oxygen is released into the air.'.split(' ');
     (async () => {
