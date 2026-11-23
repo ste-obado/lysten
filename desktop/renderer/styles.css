@@ -131,3 +131,27 @@ html[data-mode="popup"] body { border: 1px solid var(--line); overflow: hidden; 
 /* ---------- panel: the bigger window for history, plans, settings ---------- */
 [data-mode="panel"] #tabs [data-tab="ask"], [data-mode="panel"] #pin, [data-mode="panel"] #close, [data-mode="panel"] #menuBtn { display: none; }
 [data-mode="panel"] #bar { -webkit-app-region: no-drag; }
+
+
+/* Main workspace refresh: spacious sidebar navigation and softer surfaces */
+body:has([data-mode="panel"]) { background: var(--bg); }
+[data-mode="panel"] #bar { padding: 16px 22px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
+[data-mode="panel"] .mark { width: 30px; height: 30px; object-fit: contain; }
+[data-mode="panel"] .word { font-size: 20px; }
+[data-mode="panel"] #app { display: grid; grid-template-columns: 190px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
+[data-mode="panel"] #tabs { grid-column: 1; grid-row: 1 / span 2; display: flex; flex-direction: column; gap: 6px; padding: 22px 12px; border: 0; border-right: 1px solid var(--line); background: var(--panel); }
+[data-mode="panel"] #tabs::before { content: "WORKSPACE"; padding: 0 10px 8px; color: var(--mute); font-size: 10px; font-weight: 700; letter-spacing: .12em; }
+[data-mode="panel"] #tabs button { text-align: left; padding: 10px 12px; border: 0; border-radius: 9px; font: 600 13px var(--body); color: var(--mute); transition: background .15s ease, color .15s ease; }
+[data-mode="panel"] #tabs button:hover { background: var(--bg); color: var(--ink); }
+[data-mode="panel"] #tabs button[aria-selected="true"] { background: var(--marker); color: var(--ink); border: 0; }
+[data-mode="panel"] .panel { grid-column: 2; grid-row: 1; padding: 26px 30px; }
+[data-mode="panel"] #foot { grid-column: 2; grid-row: 2; padding: 12px 30px 18px; }
+[data-mode="panel"] .context, [data-mode="panel"] .answer, [data-mode="panel"] .card { border-radius: 12px; }
+[data-mode="panel"] button { border-radius: 8px; padding: 8px 12px; }
+[data-mode="panel"] input, [data-mode="panel"] textarea, [data-mode="panel"] select { border-radius: 8px; padding: 9px 11px; }
+[data-mode="panel"] .list > div { padding: 13px 14px; margin: 8px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+[data-mode="panel"] .card { padding: 14px; margin: 10px 0; border-radius: 10px; }
+[data-mode="panel"] .plan { padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+[data-mode="panel"] .sub { font-size: 14px; margin-top: 20px; }
+[data-mode="panel"] .hint { font-size: 13px; line-height: 1.6; }
+@media (max-width: 780px) { [data-mode="panel"] #app { grid-template-columns: 145px minmax(0,1fr); } [data-mode="panel"] .panel { padding: 18px; } [data-mode="panel"] #foot { padding: 10px 18px; } }

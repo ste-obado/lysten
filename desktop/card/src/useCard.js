@@ -42,6 +42,9 @@ export function useCard() {
   const [pinned, setPinned] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
   const [focusTick, setFocusTick] = useState(0);
+  const [savedChats, setSavedChats] = useState([]);
+  const [chatPanelOpen, setChatPanelOpen] = useState(false);
+  const [chatQuery, setChatQuery] = useState('');
 
   // Refs hold what the long-lived event handlers need to read without going stale.
   const ctxRef = useRef(ctx); const busyRef = useRef(false); const langRef = useRef('English');
@@ -144,7 +147,7 @@ export function useCard() {
         { role: 'assistant', content: cur.text });
       ch.turns += 1; ch.last = Date.now(); ch.full = ch.turns >= CHAT_CAP;
       if (lastRun.current) lastRun.current.pushed = true;
-      L.chats.save({ id: ch.id, created: ch.created, title: ch.title, source: ch.source, parentId: ch.parentId, turns: ch.turns, cap: CHAT_CAP, full: ch.full, messages: ch.messages });
+      L.chats.save({ id: ch.id, created: ch.created, title: ch.title, source: ch.source, parentId: ch.parentId, turns: ch.turns, cap: CHAT_CAP, full: ch.full, messages: ch.messages }).then(() => L.chats.list()).then(setSavedChats);
       if (ch.full) setNotice({ kind: 'info', text: `This chat is full (${CHAT_CAP} exchanges). Your next message starts a linked chat.` });
     } else if (ev.type === 'limit') {
       dropTurn(cur.id); runRef.current = null; setBusyBoth(false);
@@ -219,6 +222,58 @@ export function useCard() {
     setNotice({ kind: 'info', text: `Saved ${r.path.split(/[\\/]/).pop()}`, action: { label: 'Show', fn: () => L.docShow(r.path) } });
   }, []);
 
+  // ---------- conversation management ----------
+  const refreshChats = useCallback(async () => {
+    try { setSavedChats(await L.chats.list()); }
+    catch { setNotice({ kind: 'error', text: 'Could not load recent conversations.' }); }
+  }, []);
+
+  const newConversation = useCallback(async () => {
+    if (busyRef.current) stop();
+    const current = chat.current;
+    if (current.turns > 0 && current.messages.length) {
+      await L.chats.save({ id: current.id, created: current.created, title: current.title || 'New conversation', source: current.source,
+        parentId: current.parentId, turns: current.turns, cap: CHAT_CAP, full: current.full, messages: current.messages });
+    }
+    startChat(null);
+    setThread([]); setNotice(null); setDebug(null); setChatPanelOpen(false); setChatQuery('');
+    setActionsOpen(false); setMoreOpen(false); setBusyBoth(false); setFocusTick((n) => n + 1);
+    await refreshChats();
+  }, [refreshChats, stop]);
+
+  const renameConversation = useCallback(async (id) => {
+    const saved = await L.chats.get(id);
+    if (!saved) return;
+    const title = window.prompt('Rename conversation', saved.title || 'Conversation');
+    if (title === null) return;
+    const clean = title.trim().slice(0, 80);
+    if (!clean) { setNotice({ kind: 'error', text: 'A conversation name cannot be empty.' }); return; }
+    await L.chats.save({ ...saved, title: clean });
+    if (chat.current.id === id) chat.current.title = clean;
+    await refreshChats();
+  }, [refreshChats]);
+
+  const deleteConversation = useCallback(async (id) => {
+    const item = savedChats.find((c) => c.id === id);
+    if (!window.confirm(`Delete "${item?.title || 'this conversation'}"? This cannot be undone.`)) return;
+    await L.chats.remove(id);
+    if (chat.current.id === id) {
+      startChat(null); setThread([]); setNotice(null); setDebug(null);
+    }
+    await refreshChats();
+  }, [savedChats, refreshChats]);
+
+  const openChatPanel = useCallback(async () => {
+    if (!chatPanelOpen) await refreshChats();
+    setChatPanelOpen((v) => !v);
+  }, [chatPanelOpen, refreshChats]);
+
+  const resumeConversation = useCallback(async (id) => {
+    const ok = await L.chats.resume(id);
+    if (!ok) setNotice({ kind: 'error', text: 'That conversation could not be opened.' });
+    setChatPanelOpen(false);
+  }, []);
+
   // ---------- preferences ----------
   const savePref = (patchObj) => {
     const next = { ...prefs, ...patchObj }; setPrefs(next); applyPrefs(next); L.settings.set(patchObj);
@@ -237,10 +292,10 @@ export function useCard() {
     chat.current = { ...saved, last: Date.now(), carry: [] };
     const next = { ...EMPTY, text: saved.source || '', source: 'resumed' };
     ctxRef.current = next; setCtx(next);
-    setThread(threadOf(saved.messages)); setNotice(null); setDebug(null); setActionsOpen(false); setMoreOpen(false); setBusyBoth(false);
+    setThread(threadOf(saved.messages)); setChatPanelOpen(false); refreshChats(); setNotice(null); setDebug(null); setActionsOpen(false); setMoreOpen(false); setBusyBoth(false);
     setFocusTick((n) => n + 1);
     loadPrefs(); checkAuth().then((ok) => ok && refreshMe());
-  }, [loadPrefs, checkAuth, refreshMe]);
+  }, [loadPrefs, checkAuth, refreshMe, refreshChats]);
 
   // ---------- wiring (once) ----------
   const handlers = useRef({});
@@ -257,16 +312,17 @@ export function useCard() {
     const onKey = (e) => { if (e.key === 'Escape') L.hide(); };
     const onScheme = (e) => setSystemDark(e.matches);
     document.addEventListener('keydown', onKey); darkQuery.addEventListener('change', onScheme);
-    loadPrefs(); checkAuth().then((ok) => ok && refreshMe());
+    loadPrefs(); checkAuth().then((ok) => ok && refreshMe()); refreshChats();
     // The main process sizes the popup window to the card's height.
     let raf = 0;
     const ro = new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => L.resize(Math.ceil(document.body.getBoundingClientRect().height))); });
     ro.observe(document.body);
     return () => { document.removeEventListener('keydown', onKey); darkQuery.removeEventListener('change', onScheme); ro.disconnect(); };
-  }, [loadPrefs, checkAuth, refreshMe]);
+  }, [loadPrefs, checkAuth, refreshMe, refreshChats]);
 
   return {
     ctx, thread, busy, loggedIn, customs, prefs, remaining, tier, dev, debug, notice, pinned, copiedKey, focusTick,
+    savedChats, chatPanelOpen, chatQuery, setChatQuery, newConversation, openChatPanel, renameConversation, deleteConversation, resumeConversation,
     actionsOpen: actionsOpen && !busy, moreOpen, effectiveDark,
     toggleActions: () => { if (!busyRef.current) setActionsOpen((v) => !v); },
     toggleMore: () => setMoreOpen((v) => !v),

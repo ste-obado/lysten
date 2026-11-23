@@ -13,7 +13,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 
 const DEFAULTS = {
   apiUrl: 'http://127.0.0.1:8000', supabaseUrl: '', supabaseAnonKey: '', requireLogin: true,
-  hotkeyText: 'CommandOrControl+Shift+Space', hotkeyScreen: 'CommandOrControl+Shift+S',
+  hotkeyText: '', hotkeyScreen: '',
   ocrLangs: 'eng', copyDelayMs: 160, devMode: false,
 };
 let cfg = DEFAULTS;
@@ -71,7 +71,7 @@ ipcMain.handle('resize', (_e, h) => {
 function openPanel(tab) {
   if (!panelWin || panelWin.isDestroyed()) {
     panelWin = new BrowserWindow({
-      width: 640, height: 540, minWidth: 460, minHeight: 420, title: 'Lysten', autoHideMenuBar: true,
+      width: 980, height: 720, minWidth: 760, minHeight: 560, title: 'Lysten', autoHideMenuBar: true,
       icon: path.join(__dirname, 'assets', 'icon.png'),
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#14161a' : '#f4f5f6',
       webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
@@ -90,6 +90,7 @@ function openPanel(tab) {
   if (win && win.isVisible()) win.hide();
 }
 ipcMain.handle('panel:open', (_e, tab) => { openPanel(['history', 'mine', 'plan', 'dev'].includes(tab) ? tab : 'history'); });
+ipcMain.handle('screen:capture', async () => { await onScreenHotkey(); return true; });
 
 function placeNearCursor() {
   const pt = screen.getCursorScreenPoint();
@@ -270,7 +271,7 @@ ipcMain.handle('chats:delete', (_e, id) => store.chatDelete(String(id)));
 // Continue a saved chat: bring the card up next to the pointer with that conversation loaded.
 ipcMain.handle('chats:resume', (_e, id) => {
   const c = store.chatGet(String(id));
-  if (!c || c.full || !win || win.isDestroyed()) return false;
+  if (!c || !win || win.isDestroyed()) return false;
   placeNearCursor();
   win.show(); win.focus();
   win.webContents.send('chat:resume', c);
@@ -367,9 +368,11 @@ app.whenReady().then(() => {
   nativeTheme.on('updated', refreshTray);
   refreshTray();
 
-  const ok1 = globalShortcut.register(cfg.hotkeyText, onTextHotkey);
-  const ok2 = globalShortcut.register(cfg.hotkeyScreen, onScreenHotkey);
-  if (!ok1 || !ok2) dialog.showErrorBox('Lysten', 'A shortcut is already used by another app. Change it in config.json.');
+  // Global shortcuts are optional fallbacks. No shortcuts are registered by default.
+  const shortcutErrors = [];
+  if (cfg.hotkeyText) { const ok = globalShortcut.register(cfg.hotkeyText, onTextHotkey); if (!ok) shortcutErrors.push(cfg.hotkeyText); }
+  if (cfg.hotkeyScreen) { const ok = globalShortcut.register(cfg.hotkeyScreen, onScreenHotkey); if (!ok) shortcutErrors.push(cfg.hotkeyScreen); }
+  if (shortcutErrors.length) dialog.showErrorBox('Lysten', `These optional shortcuts could not be registered: ${shortcutErrors.join(', ')}. You can still use the visible controls.`);
 
   keys.warm();        // start the keystroke helper now so the first hotkey is instant
   ocr.warm(cfg.ocrLangs);

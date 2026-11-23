@@ -150,3 +150,36 @@ svg.fill { fill: currentColor; stroke: none; }
 .suggestions { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; }
 .suggestions button { padding: 4px 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--mute); font-size: 10.5px; }
 .suggestions button:hover { color: var(--ink); border-color: var(--accent); background: var(--soft); }
+
+/* Conversation management */
+.conversation-manager { padding: 0 10px; position: relative; z-index: 4; }
+.conversation-actions { display: flex; align-items: center; gap: 7px; padding: 3px 0 7px; }
+.conversation-new, .conversation-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 29px; border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; background: var(--panel); color: var(--ink); font: 500 11.5px var(--display); cursor: pointer; }
+.conversation-new { background: var(--soft); border-color: color-mix(in srgb, var(--accent) 22%, var(--line)); color: var(--accent); }
+.conversation-new:disabled { opacity: .5; cursor: default; }
+.conversation-toggle { margin-left: auto; color: var(--mute); }
+.conversation-toggle.active { border-color: var(--accent); color: var(--accent); }
+.chat-count { display: inline-grid; place-items: center; min-width: 17px; height: 17px; border-radius: 6px; background: var(--soft); color: var(--ink); font-size: 10px; }
+.conversation-panel { position: relative; margin: 0 0 8px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: 0 8px 22px rgba(0,0,0,.09); }
+.conversation-search { display: flex; align-items: center; gap: 7px; height: 31px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--mute); }
+.conversation-search input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; color: var(--ink); font: 11.5px var(--display); }
+.conversation-search button { border: 0; background: transparent; color: var(--mute); font-size: 17px; cursor: pointer; }
+.conversation-list { max-height: 220px; overflow-y: auto; margin-top: 5px; }
+.conversation-item { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 5px 2px; border-bottom: 1px solid var(--line); }
+.conversation-item:last-child { border-bottom: 0; }
+.conversation-open { display: flex; flex: 1; min-width: 0; flex-direction: column; align-items: flex-start; gap: 2px; padding: 3px 5px; border: 0; background: transparent; color: var(--ink); text-align: left; cursor: pointer; }
+.conversation-title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 11.5px var(--display); }
+.conversation-meta { color: var(--mute); font-size: 10px; }
+.conversation-more { display: grid; place-items: center; width: 25px; height: 25px; flex: 0 0 25px; border: 0; border-radius: 6px; background: transparent; color: var(--mute); cursor: pointer; font-size: 13px; }
+.conversation-more:hover { background: var(--soft); color: var(--ink); }
+.conversation-more.delete:hover { color: #d44; }
+.conversation-empty { margin: 12px 4px; color: var(--mute); text-align: center; font-size: 11px; }
+.conversation-foot { padding: 5px 4px 0; color: var(--mute); font-size: 10px; text-align: center; }
+
+
+/* Lysten identity and visible screenshot fallback */
+.mark { width: 25px; height: 25px; object-fit: contain; border-radius: 7px; }
+.welcome-mark { width: 48px; height: 48px; object-fit: contain; margin: 0 auto 10px; display: block; }
+.capture-screen { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 9px; padding: 5px 8px; background: var(--surface, transparent); color: var(--text); font: inherit; font-size: 11px; cursor: pointer; }
+.capture-screen:hover { border-color: var(--accent); background: var(--hover); }
+.capture-screen span { white-space: nowrap; }

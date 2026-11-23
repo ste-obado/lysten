@@ -61,18 +61,66 @@ function MarkdownAnswer({ text }) {
 }
 
 // ---------- pieces ----------
-function Header({ pinned, onPin, onClose }) {
+function Header({ pinned, onPin, onClose, onCapture }) {
   return (
     <header className="bar">
       <div className="brand">
-        <img className="mark" src="../../assets/tray-dark.png" alt="" />
+        <img className="mark" src="../../assets/logo.png" alt="Lysten logo" />
         <span className="word">Lysten</span>
       </div>
       <div className="tools">
+        <button className="capture-screen" onClick={onCapture} title="Capture part of your screen">▧ <span>Screenshot</span></button>
         <button className="icon" aria-pressed={pinned} onClick={onPin} title="Keep this window open" aria-label="Keep window open"><PinIcon /></button>
         <button className="icon" onClick={onClose} title="Close (Esc)" aria-label="Close"><CloseIcon /></button>
       </div>
     </header>
+  );
+}
+
+function ConversationManager({ s }) {
+  const filtered = s.savedChats.filter((c) => {
+    const q = s.chatQuery.trim().toLowerCase();
+    return !q || `${c.title || ''} ${c.source || ''}`.toLowerCase().includes(q);
+  });
+  const recent = filtered.slice(0, 12);
+  const dateLabel = (ts) => {
+    const d = new Date(ts || Date.now());
+    const today = new Date();
+    return d.toDateString() === today.toDateString()
+      ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  };
+  return (
+    <section className="conversation-manager">
+      <div className="conversation-actions">
+        <button className="conversation-new" onClick={s.newConversation} disabled={s.busy}>＋ <span>New chat</span></button>
+        <button className={`conversation-toggle${s.chatPanelOpen ? ' active' : ''}`} onClick={s.openChatPanel} aria-expanded={s.chatPanelOpen}>
+          <span>Recent chats</span><span className="chat-count">{s.savedChats.length}</span>
+        </button>
+      </div>
+      {s.chatPanelOpen && (
+        <div className="conversation-panel">
+          <div className="conversation-search">
+            <span aria-hidden="true">⌕</span>
+            <input value={s.chatQuery} onChange={(e) => s.setChatQuery(e.target.value)} placeholder="Search conversations" aria-label="Search conversations" />
+            {s.chatQuery && <button onClick={() => s.setChatQuery('')} aria-label="Clear search">×</button>}
+          </div>
+          <div className="conversation-list">
+            {!recent.length ? <p className="conversation-empty">{s.chatQuery ? 'No conversations match your search.' : 'Your recent conversations will appear here.'}</p> : recent.map((c) => (
+              <div className="conversation-item" key={c.id}>
+                <button className="conversation-open" onClick={() => s.resumeConversation(c.id)} title={c.title || 'Open conversation'}>
+                  <span className="conversation-title">{c.title || 'Conversation'}</span>
+                  <span className="conversation-meta">{dateLabel(c.ts)} · {c.turns} {c.turns === 1 ? 'exchange' : 'exchanges'}</span>
+                </button>
+                <button className="conversation-more" onClick={() => s.renameConversation(c.id)} title="Rename conversation" aria-label={`Rename ${c.title || 'conversation'}`}>✎</button>
+                <button className="conversation-more delete" onClick={() => s.deleteConversation(c.id)} title="Delete conversation" aria-label={`Delete ${c.title || 'conversation'}`}>×</button>
+              </div>
+            ))}
+          </div>
+          {filtered.length > 12 && <div className="conversation-foot">Showing the 12 most recent matches</div>}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -246,7 +294,8 @@ export default function Card() {
 
   return (
     <div className="card" data-actions={s.actionsOpen ? 'open' : 'closed'}>
-      <Header pinned={s.pinned} onPin={s.togglePin} onClose={s.close} />
+      <Header pinned={s.pinned} onPin={s.togglePin} onClose={s.close} onCapture={() => window.lysten.captureScreen?.()} />
+      <ConversationManager s={s} />
       {!s.loggedIn ? (
         <div className="signin">
           <p>Sign in to use Lysten.</p>
@@ -259,7 +308,7 @@ export default function Card() {
           {canAct && <ActionsFold s={s} />}
           {!s.thread.length && (
             <section className="welcome">
-              <div className="welcome-mark">✳</div>
+              <img className="welcome-mark" src="../../assets/logo.png" alt="Lysten" />
               <div className="welcome-title">What can I help with?</div>
               <div className="welcome-sub">Ask about your selection, screen, or anything on your mind.</div>
               <div className="suggestions">

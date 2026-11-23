@@ -14,6 +14,6 @@ contextBridge.exposeInMainWorld('lysten', {
   chats: { list: invoke('chats:list'), get: invoke('chats:get'), save: invoke('chats:save'), remove: invoke('chats:delete'), resume: invoke('chats:resume') },
   custom: { list: invoke('custom:list'), save: invoke('custom:save'), remove: invoke('custom:delete') },
   settings: { get: invoke('settings:get'), set: invoke('settings:set') },
-  revision: invoke('revision'), openExternal: invoke('open:external'),
+  revision: invoke('revision'), openExternal: invoke('open:external'), captureScreen: invoke('screen:capture'),
   on: (ch, cb) => { if (EVENTS.includes(ch)) ipcRenderer.on(ch, (_e, p) => cb(p)); },
 });
