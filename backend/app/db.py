@@ -8,6 +8,7 @@ from .limits import PLANS, TIERS
 
 _mem_profiles: dict = {}
 _mem_payments: set = set()
+_mem_payment_rows: list = []
 _pcache: dict = {}
 PROFILE_TTL = 20  # seconds
 
@@ -39,7 +40,12 @@ def _effective(row: dict) -> dict:
         tier = "free"
     if tier != "free" and (exp is None or exp <= datetime.now(timezone.utc)):
         tier = "free"
-    return {"tier": tier, "expires_at": exp if tier != "free" else None}
+    return {
+        "tier": tier,
+        "expires_at": exp if tier != "free" else None,
+        "display_name": row.get("display_name"),
+        "settings": row.get("settings") or {},
+    }
 
 
 async def _load(uid: str) -> dict:
@@ -47,7 +53,7 @@ async def _load(uid: str) -> dict:
         return _effective(_mem_profiles.get(uid, {}))
     r = await client().get(
         f"{settings.supabase_url}/rest/v1/profiles",
-        params={"id": f"eq.{uid}", "select": "tier,tier_expires_at"},
+        params={"id": f"eq.{uid}", "select": "tier,tier_expires_at,display_name,settings"},
         headers=_headers(),
     )
     r.raise_for_status()
@@ -66,7 +72,7 @@ async def get_profile(uid: str, fresh: bool = False) -> dict:
 
 async def _save(uid: str, tier: str, expires: datetime) -> None:
     if not _supabase():
-        _mem_profiles[uid] = {"tier": tier, "tier_expires_at": expires}
+        _mem_profiles.setdefault(uid, {}).update({"tier": tier, "tier_expires_at": expires})
     else:
         r = await client().post(
             f"{settings.supabase_url}/rest/v1/profiles",
@@ -82,12 +88,18 @@ async def set_tier(uid: str, tier: str, expires: datetime) -> None:
     await _save(uid, tier, expires)
 
 
+def _remember_payment(reference: str, uid: str, plan_id: str, kes: int) -> None:
+    _mem_payment_rows.append({"reference": reference, "user_id": uid, "plan": plan_id, "amount_kes": kes,
+                              "created_at": datetime.now(timezone.utc).isoformat()})
+
+
 async def record_payment(reference: str, uid: str, plan_id: str, kes: int) -> bool:
     """True if this reference is new. The unique key makes webhook retries harmless."""
     if not _supabase():
         if reference in _mem_payments:
             return False
         _mem_payments.add(reference)
+        _remember_payment(reference, uid, plan_id, kes)
         return True
     r = await client().post(
         f"{settings.supabase_url}/rest/v1/payments",
@@ -123,6 +135,7 @@ async def process_successful_payment(
 
         await apply_plan(uid, plan_id)
         _mem_payments.add(reference)
+        _remember_payment(reference, uid, plan_id, kes)
         return True
 
     r = await client().post(
@@ -144,3 +157,44 @@ async def process_successful_payment(
 
     return applied
     
+
+# ---- profile, settings, payment history, account deletion ----
+
+async def update_profile_fields(uid: str, fields: dict) -> None:
+    """Change display_name / settings only. Never touches tier or expiry (those are backend-only)."""
+    if not _supabase():
+        _mem_profiles.setdefault(uid, {}).update(fields)
+    else:
+        r = await client().post(
+            f"{settings.supabase_url}/rest/v1/profiles",
+            headers=_headers({"Prefer": "resolution=merge-duplicates"}),
+            json={"id": uid, **fields},
+        )
+        r.raise_for_status()
+    _pcache.pop(uid, None)
+
+
+async def list_payments(uid: str, limit: int = 50) -> list[dict]:
+    if not _supabase():
+        rows = [p for p in _mem_payment_rows if p["user_id"] == uid]
+        return sorted(rows, key=lambda p: p["created_at"], reverse=True)[:limit]
+    r = await client().get(
+        f"{settings.supabase_url}/rest/v1/payments",
+        params={"user_id": f"eq.{uid}", "select": "reference,plan,amount_kes,created_at",
+                "order": "created_at.desc", "limit": str(limit)},
+        headers=_headers(),
+    )
+    r.raise_for_status()
+    return r.json()
+
+
+async def delete_account(uid: str) -> None:
+    """Remove the login. In Supabase the profile and payment rows go with it (on delete cascade)."""
+    if not _supabase():
+        _mem_profiles.pop(uid, None)
+        _mem_payment_rows[:] = [p for p in _mem_payment_rows if p["user_id"] != uid]
+    else:
+        r = await client().delete(f"{settings.supabase_url}/auth/v1/admin/users/{uid}", headers=_headers())
+        if r.status_code not in (200, 204, 404):
+            r.raise_for_status()
+    _pcache.pop(uid, None)

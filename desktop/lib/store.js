@@ -35,39 +35,6 @@ function histImport(arr) {
   return clean.length;
 }
 
-// ---- chats (a conversation = several exchanges; stays on this device)
-const CHATS = 'chats.json';
-const MAX_CHATS = 200;
-const chatsAll = () => readJson(CHATS, []);
-const str = (v, n) => String(v == null ? '' : v).slice(0, n);
-function cleanChat(c) {
-  if (!c || typeof c.id !== 'string' || !Array.isArray(c.messages)) return null;
-  const messages = c.messages.slice(-40).map((m) => {
-    if (m && m.role === 'divider') return { role: 'divider', text: str(m.text, 120), link: m.link ? str(m.link, 60) : undefined };
-    if (m && (m.role === 'user' || m.role === 'assistant')) return { role: m.role, label: str(m.label, 80), content: str(m.content, 4000) };
-    return null;
-  }).filter(Boolean);
-  return { id: str(c.id, 60), created: Number(c.created) || Date.now(), ts: Date.now(), title: str(c.title, 80) || 'Chat',
-    source: str(c.source, 300), parentId: c.parentId ? str(c.parentId, 60) : undefined,
-    turns: Math.max(0, Math.min(100, Number(c.turns) || 0)), cap: Math.max(1, Math.min(100, Number(c.cap) || 8)), full: !!c.full, messages };
-}
-function chatSave(c) {
-  const clean = cleanChat(c);
-  if (!clean) return false;
-  const list = chatsAll().filter((x) => x.id !== clean.id);
-  list.unshift(clean);
-  writeJson(CHATS, list.slice(0, MAX_CHATS));
-  return true;
-}
-function chatsList() { // summaries only: the full text is loaded when a chat is opened
-  const all = chatsAll();
-  const title = new Map(all.map((c) => [c.id, c.title]));
-  return all.map(({ id, ts, title: t, source, turns, cap, full, parentId }) => ({ id, ts, title: t, source, turns, cap, full, parentId, parentTitle: parentId ? title.get(parentId) : undefined }));
-}
-const chatGet = (id) => chatsAll().find((c) => c.id === id) || null;
-const chatDelete = (id) => { writeJson(CHATS, chatsAll().filter((c) => c.id !== id)); return true; };
-const chatsClear = () => writeJson(CHATS, []);
-
 // ---- custom actions
 const CUSTOM = 'custom.json';
 const customList = () => readJson(CUSTOM, []);
@@ -103,5 +70,5 @@ function loadSession() {
 }
 function clearSession() { memSession = null; try { fs.unlinkSync(file('session.bin')); } catch {} }
 
-module.exports = { histList, histAdd, histClear, histImport, chatSave, chatsList, chatGet, chatDelete, chatsClear, customList, customSave, customDelete,
+module.exports = { histList, histAdd, histClear, histImport, customList, customSave, customDelete,
   settingsGet, settingsSet, saveSession, loadSession, clearSession };

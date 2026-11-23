@@ -1,22 +1,28 @@
+import hashlib
 import json
 import logging
 import time
 from contextlib import asynccontextmanager
 from typing import Literal
 
+import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
-from . import cache, http, payments
+from . import account, cache, guard, http, payments
 from .dev import dev_enabled, router as dev_router
-from .actions import ACTIONS, build_messages
-from .auth import current_user
+from .actions import ACTIONS, build_messages, max_tokens_for
+from .auth import current_user, verified_user
 from .config import settings
 from .db import get_profile
-from .limits import PLANS, TIERS, LimitError, consume, refund, remaining
-from .llm import complete, stream_chat
+from .limits import (PLANS, TIERS, CapacityError, LimitError, consume, refund, remaining,
+                     reserve_tokens, settle_tokens, tokens_left)
+from .llm import complete, estimate_tokens, stream_chat
+from .store import kv
 
+# Without this, INFO lines (the per-request usage log) are silently dropped.
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("lysten")
 SSE = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
@@ -29,21 +35,53 @@ async def lifespan(_: FastAPI):
         raise RuntimeError("DEV_MODE and DEV_FAKE_LLM are not allowed when ENV=prod")
     if settings.env == "prod" and not settings.redis_url:
         raise RuntimeError("REDIS_URL is required in production (usage limits must persist)")
+    if settings.env == "prod":
+        missing = [n for n, v in {
+            "GROQ_API_KEY": settings.groq_api_key,
+            "SUPABASE_URL": settings.supabase_url,
+            "SUPABASE_SERVICE_KEY": settings.supabase_service_key,
+            "SUPABASE_ANON_KEY or SUPABASE_JWT_SECRET": settings.supabase_anon_key or settings.supabase_jwt_secret,
+            "PAYSTACK_SECRET_KEY": settings.paystack_secret,
+            "PAYSTACK_CALLBACK_URL (https)": settings.paystack_callback_url.startswith("https://"),
+        }.items() if not v]
+        if missing:
+            raise RuntimeError("Missing or invalid production settings: " + ", ".join(missing))
     yield
     await http.close()
 
 
-app = FastAPI(title="Lysten API", lifespan=lifespan)
+# No public API docs in production.
+_docs = {} if settings.env != "prod" else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+app = FastAPI(title="Lysten API", lifespan=lifespan, **_docs)
 app.include_router(dev_router)
+app.include_router(account.router)
+
+
+@app.middleware("http")
+async def limit_body_size(request: Request, call_next):
+    """Refuse oversized requests early. Also set client_max_body_size (or similar) on your proxy."""
+    cl = request.headers.get("content-length", "")
+    if cl.isdigit() and int(cl) > settings.max_body_bytes:
+        return JSONResponse(status_code=413, content={"detail": "Request too large."})
+    return await call_next(request)
 
 
 def sse(obj: dict) -> str:
     return f"data: {json.dumps(obj)}\n\n"
 
 
+MAX_HISTORY = 6
+MAX_MSG_CHARS = 2000
+
+
 class Msg(BaseModel):
     role: Literal["user", "assistant"]
-    content: str = Field(max_length=2000)
+    content: str
+
+    @field_validator("content")
+    @classmethod
+    def clip(cls, v: str) -> str:
+        return v[:MAX_MSG_CHARS]  # the server decides the cap, not the app
 
 
 class ActReq(BaseModel):
@@ -54,7 +92,12 @@ class ActReq(BaseModel):
     language: str = Field("English", max_length=30)
     image_b64: str | None = Field(None, max_length=6_000_000)
     mime: Literal["image/png", "image/jpeg"] = "image/jpeg"
-    history: list[Msg] = Field(default_factory=list, max_length=6)
+    history: list[Msg] = Field(default_factory=list, max_length=40)
+
+    @model_validator(mode="after")
+    def keep_recent_history(self):
+        self.history = self.history[-MAX_HISTORY:]  # only the last few messages ever reach the model
+        return self
 
 
 def validate(req: ActReq) -> dict:
@@ -62,9 +105,15 @@ def validate(req: ActReq) -> dict:
     if not spec:
         raise HTTPException(400, "Unknown action.")
     kind = spec["kind"]
+    # Total text the model will see. Drop the oldest history first; refuse if the new input alone is too big.
+    while req.history and len(req.text) + len(req.instruction) + sum(len(m.content) for m in req.history) > settings.max_input_chars:
+        req.history.pop(0)
+    if len(req.text) + len(req.instruction) > settings.max_input_chars:
+        raise HTTPException(413, "That is too much text at once. Select a shorter part.")
     if kind == "image":
         if not req.image_b64:
             raise HTTPException(400, "This action needs a screenshot.")
+        req.image_b64 = guard.check_image(req.image_b64, req.mime)
         req.source = "screen_visual"
     else:
         if req.image_b64 or req.source == "screen_visual":
@@ -85,6 +134,17 @@ async def health():
     return {"ok": True}
 
 
+@app.get("/ready")
+async def ready():
+    """Health check that also proves Redis is reachable. Point your uptime monitor here."""
+    try:
+        await kv.ping()
+    except Exception:
+        log.exception("redis not reachable")
+        return JSONResponse(status_code=503, content={"ok": False})
+    return {"ok": True}
+
+
 @app.get("/plans")
 async def plans():
     return {"plans": [{"id": k, **v} for k, v in PLANS.items()], "tiers": TIERS}
@@ -96,19 +156,49 @@ async def me(user: dict = Depends(current_user)):
     return {
         "id": user["id"],
         "email": user["email"],
+        "display_name": p.get("display_name"),
         "tier": p["tier"],
         "dev": dev_enabled(),
         "expires_at": p["expires_at"].isoformat() if p["expires_at"] else None,
         "limits": TIERS[p["tier"]],
         "remaining": await remaining(user["id"], p["tier"]),
+        "tokens": await tokens_left(user["id"], p["tier"]),
     }
 
 
+def limit_response(e: LimitError, tier: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=429,
+        content={"detail": {"code": "limit", "counter": e.counter, "limit": e.limit,
+                            "period": e.period, "tier": tier}},
+    )
+
+
+def capacity_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=503, headers={"Retry-After": "600"},
+        content={"detail": {"code": "capacity", "message": "Lysten is very busy today. Try again later."}},
+    )
+
+
+def log_usage(uid: str, tier: str, req: ActReq, model: str, status: str, tin: int, tout: int,
+              ms: int, finish: str | None) -> None:
+    """One line per request: who (hashed), what, how many tokens, how it ended. Feeds cost review."""
+    log.info("usage %s", json.dumps({
+        "u": hashlib.sha256(uid.encode()).hexdigest()[:8], "tier": tier, "action": req.action,
+        "src": req.source, "model": model, "status": status, "in": tin, "out": tout, "ms": ms,
+        "finish": finish}))
+    if finish == "length":
+        log.warning("answer cut off at the output cap: action=%s (raise MAX_OUT for it)", req.action)
+
+
 @app.post("/v1/act")
-async def act(req: ActReq, user: dict = Depends(current_user)):
+async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)):
     validate(req)
     uid = user["id"]
+    await guard.rate_limit(request, uid)
     tier = (await get_profile(uid))["tier"]
+    await guard.watch_accounts(request, uid, tier)
 
     # Cached answers are free and instant.
     ckey = cache.cache_key(req)
@@ -123,43 +213,70 @@ async def act(req: ActReq, user: dict = Depends(current_user)):
                 yield sse(done)
             return StreamingResponse(cached(), media_type="text/event-stream", headers=SSE)
 
+    model, messages = build_messages(req)
+    max_out = max_tokens_for(req)
+    tin = estimate_tokens(messages)
+
+    # Take everything this request needs. On any refusal, hand back what was already taken.
+    await guard.acquire_stream(uid)
+    taken: list[str] = []
+    res = None
     try:
         taken = await consume(uid, tier, req.source)
-    except LimitError as e:
-        return JSONResponse(
-            status_code=429,
-            content={"detail": {"code": "limit", "counter": e.counter, "limit": e.limit,
-                                "period": e.period, "tier": tier}},
-        )
-
-    model, messages = build_messages(req)
+        res = await reserve_tokens(uid, tier, tin + max_out)
+    except (LimitError, CapacityError) as e:
+        await refund(taken)
+        await guard.release_stream(uid)
+        return limit_response(e, tier) if isinstance(e, LimitError) else capacity_response()
+    except BaseException:
+        await refund(taken)
+        await guard.release_stream(uid)
+        raise
 
     async def gen():
         parts: list[str] = []
+        usage: dict = {}
         t0, first = time.perf_counter(), None
+        status = "cancelled"  # stays this if the app pressed Stop or went away mid-answer
         try:
-            async for chunk in stream_chat(model, messages):
+            async for chunk in stream_chat(model, messages, max_out, usage):
                 if first is None:
                     first = time.perf_counter() - t0
                 parts.append(chunk)
                 yield sse({"type": "delta", "t": chunk})
+            answer = "".join(parts)
+            if not answer.strip():
+                status = "empty"
+                yield sse({"type": "error", "message": "No answer came back. Try again."})
+                return
+            status = "ok"
+            if ckey:
+                await cache.put(ckey, answer)
+            done = {"type": "done", "cached": False, "tier": tier, "remaining": await remaining(uid, tier)}
+            if dev_enabled():
+                done["debug"] = {"model": model, "source": req.source, "first_token_ms": round((first or 0) * 1000),
+                                 "total_ms": round((time.perf_counter() - t0) * 1000), "chars": len(answer)}
+            yield sse(done)
         except Exception:
             log.exception("llm failure")
-            await refund(taken)
+            status = "error"
             yield sse({"type": "error", "message": "The AI is busy right now. Try again in a moment."})
-            return
-        answer = "".join(parts)
-        if not answer.strip():
-            await refund(taken)
-            yield sse({"type": "error", "message": "No answer came back. Try again."})
-            return
-        if ckey:
-            await cache.put(ckey, answer)
-        done = {"type": "done", "cached": False, "tier": tier, "remaining": await remaining(uid, tier)}
-        if dev_enabled():
-            done["debug"] = {"model": model, "source": req.source, "first_token_ms": round((first or 0) * 1000),
-                             "total_ms": round((time.perf_counter() - t0) * 1000), "chars": len(answer)}
-        yield sse(done)
+        finally:
+            # Runs on success, failure and Stop. Shielded so a cancelled request still settles its books.
+            with anyio.CancelScope(shield=True):
+                answer = "".join(parts)
+                delivered = bool(answer.strip())
+                if status in ("error", "empty") or not delivered:
+                    await refund(taken)  # nothing useful reached the user: do not count it
+                if delivered:
+                    ptok = usage.get("prompt_tokens") or tin
+                    ctok = usage.get("completion_tokens") or int(len(answer) / 3 * 1.5)  # allow for hidden reasoning
+                else:
+                    ptok, ctok = (usage.get("prompt_tokens") or 0), 0
+                await settle_tokens(res, ptok + ctok if (delivered or usage) else 0)
+                await guard.release_stream(uid)
+                log_usage(uid, tier, req, model, status, ptok, ctok,
+                          round((time.perf_counter() - t0) * 1000), usage.get("finish_reason"))
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers=SSE)
 
@@ -179,24 +296,33 @@ REVISION_PROMPTS = {
     "quiz": ('Return ONLY a JSON array of 5 multiple-choice questions: '
              '[{"q": "...", "options": ["...","...","...","..."], "answer_index": 0}].'),
 }
+REVISION_MAX_OUT = 900
+REVISION_MAX_CHARS = 8000
 
 
 @app.post("/v1/revision-pack")
-async def revision_pack(req: RevisionReq, user: dict = Depends(current_user)):
+async def revision_pack(req: RevisionReq, request: Request, user: dict = Depends(verified_user)):
     uid = user["id"]
+    if sum(len(i.text) + len(i.answer) for i in req.items) > REVISION_MAX_CHARS:
+        raise HTTPException(413, "Too much material for one revision pack. Pick fewer items.")
+    await guard.rate_limit(request, uid)
     tier = (await get_profile(uid))["tier"]
-    try:
-        taken = await consume(uid, tier, "selection")
-    except LimitError as e:
-        return JSONResponse(status_code=429, content={"detail": {"code": "limit", "counter": e.counter,
-                            "limit": e.limit, "period": e.period, "tier": tier}})
     material = "\n\n".join(f"Text: {i.text}\nAnswer given: {i.answer}" for i in req.items)
     messages = [
         {"role": "system", "content": "You make revision material from a student's study notes. Output valid JSON only."},
         {"role": "user", "content": f"{REVISION_PROMPTS[req.kind]}\nBase it on these notes:\n---\n{material}\n---"},
     ]
+    taken: list[str] = []
+    res = None
     try:
-        raw = await complete(settings.text_model, messages)
+        taken = await consume(uid, tier, "selection")
+        res = await reserve_tokens(uid, tier, estimate_tokens(messages) + REVISION_MAX_OUT)
+    except (LimitError, CapacityError) as e:
+        await refund(taken)
+        return limit_response(e, tier) if isinstance(e, LimitError) else capacity_response()
+    usage: dict = {}
+    try:
+        raw = await complete(settings.text_model, messages, REVISION_MAX_OUT, usage)
         start, end = raw.find("["), raw.rfind("]")
         cards = json.loads(raw[start:end + 1])
         if not isinstance(cards, list) or not cards:
@@ -204,7 +330,11 @@ async def revision_pack(req: RevisionReq, user: dict = Depends(current_user)):
     except Exception:
         log.exception("revision pack failed")
         await refund(taken)
+        await settle_tokens(res, usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0))
         raise HTTPException(502, "Could not build the revision pack. Try again.")
+    used = (usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)) or (
+        estimate_tokens(messages) + int(len(raw) / 3 * 1.5))
+    await settle_tokens(res, used)
     return {"kind": req.kind, "cards": cards[:8], "remaining": await remaining(uid, tier)}
 
 

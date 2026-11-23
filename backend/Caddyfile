@@ -1,0 +1,15 @@
+{$DOMAIN} {
+	# Matches the app's own 6.5 MB request cap.
+	request_body {
+		max_size 7MB
+	}
+	# flush_interval -1: send streamed AI answers to the app immediately instead of buffering them.
+	reverse_proxy api:8000 {
+		flush_interval -1
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+}

@@ -9,17 +9,13 @@ const el = (tag, props = {}, ...kids) => {
   return n;
 };
 const clear = (n) => { while (n.firstChild) n.removeChild(n.firstChild); };
-// Two windows share this page: a small popup next to the pointer, and a bigger panel (history, plans, settings).
-const MODE = new URLSearchParams(location.search).get('mode') === 'panel' ? 'panel' : 'popup';
-document.documentElement.dataset.mode = MODE;
-const HOME = MODE === 'panel' ? 'history' : 'ask';
 
-const PRIMARY = [['explain', 'Explain'], ['summarize', 'Summarize'], ['simplify', 'Simplify'], ['define', 'Define'], ['translate', 'Translate']];
-const WRITE = [['rewrite', 'Rewrite'], ['fix_grammar', 'Fix grammar'], ['formal', 'Make formal'], ['shorten', 'Shorten']];
-const WORK = [['check_fine_print', 'Check fine print'], ['reply_options', 'Reply options'], ['extract_data', 'Extract data'], ['debug_code', 'Debug code']];
-const SCREEN = [['copy_table', 'Copy as table'], ['explain_chart', 'Explain chart'], ['mpesa_extract', 'M-Pesa receipt']];
-const SCREEN_MORE = [['copy_csv', 'Copy as CSV']];
-let moreOpen = false;
+const GROUPS = [
+  ['Understand', [['explain', 'Explain'], ['summarize', 'Summarize'], ['simplify', 'Simplify'], ['define', 'Define'], ['translate', 'Translate']]],
+  ['Write and replace', [['rewrite', 'Rewrite'], ['fix_grammar', 'Fix grammar'], ['formal', 'Make formal'], ['shorten', 'Shorten']], true],
+  ['Work', [['check_fine_print', 'Check fine print'], ['reply_options', 'Reply options'], ['extract_data', 'Extract data'], ['debug_code', 'Debug code']]],
+];
+const VISUAL = [['copy_table', 'Copy as table'], ['copy_csv', 'Copy as CSV'], ['explain_chart', 'Explain chart'], ['mpesa_extract', 'M-Pesa receipt']];
 const REPLACE = new Set(['rewrite', 'fix_grammar', 'formal', 'shorten']);
 const LANGS = ['English', 'Kiswahili', 'French', 'Spanish', 'German', 'Arabic', 'Hindi', 'Chinese'];
 const REMAIN_LABEL = { text_day: 'text today', shots_day: 'screenshots today', visual_day: 'visual today', visual_week: 'visual this week' };
@@ -38,10 +34,7 @@ function show(tab) {
   if (tab === 'plan') renderPlan();
   if (tab === 'dev') renderDev();
 }
-function goto(tab) { if (MODE === 'popup' && tab !== 'ask') L.openPanel(tab); else show(tab); }
 document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => show(b.dataset.tab)));
-$('menuBtn').addEventListener('click', () => L.openPanel('history'));
-L.on('panel:tab', (t) => show(t));
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') L.hide(); });
 
 function banner(text, kind, action) {
@@ -75,35 +68,27 @@ function renderChips() {
   const box = $('chips'); clear(box);
   const hasText = !!ctx.text.trim(), isScreen = ctx.source === 'screen';
   if (!hasText && !isScreen) return;
-  const mk = (id, label, extra = {}) => el('button', { class: 'chip', onclick: () => run(id, extra) }, label);
-  const row = (items) => el('div', { class: 'group' }, el('div', { class: 'items' }, items));
+  const lg = el('div', { class: 'lang' }, 'Translate to ',
+    Object.assign(el('select', { 'aria-label': 'Translate to' }, LANGS.map((n) => el('option', { value: n }, n))), { value: lang, onchange: (e) => { lang = e.target.value; L.settings.set({ lang }); } }));
+  lg.querySelector('select').value = lang;
+  const mk = (id, label, extra = {}) => el('button', { class: 'chip' + (extra.visual ? ' visual' : ''), onclick: () => run(id, extra) }, label);
 
-  if (hasText) box.append(row(PRIMARY.map(([id, label]) => mk(id, label))));
-  if (hasText && ctx.source === 'selection') box.append(row(WRITE.map(([id, label]) => mk(id, label))));
+  if (hasText) {
+    for (const [name, items, onlySelection] of GROUPS) {
+      if (onlySelection && ctx.source !== 'selection') continue;
+      const g = el('div', { class: 'group' }, el('h3', {}, name), el('div', { class: 'items' }, items.map(([id, label]) => mk(id, label))));
+      box.append(g);
+      if (name === 'Understand') box.append(lg);
+    }
+    if (customs.length) box.append(el('div', { class: 'group' }, el('h3', {}, 'Mine'),
+      el('div', { class: 'items' }, customs.map((c) => el('button', { class: 'chip', onclick: () => run('custom', { instruction: c.prompt, name: c.name }) }, c.name)))));
+  }
   if (isScreen) {
     const items = [];
     if (hasText) items.push(el('button', { class: 'chip', onclick: showLocalText }, 'Extract text (free)'));
-    SCREEN.forEach(([id, label]) => items.push(mk(id, label, { visual: true })));
-    box.append(row(items));
+    VISUAL.forEach(([id, label]) => items.push(mk(id, label, { visual: true })));
+    box.append(el('div', { class: 'group' }, el('h3', {}, 'Screen'), el('div', { class: 'items' }, items)));
   }
-
-  // Everything else lives behind "More" so the popup stays small.
-  const more = el('div', { class: 'moreBox', hidden: '' });
-  more.hidden = !moreOpen;
-  if (hasText) {
-    more.append(row(WORK.map(([id, label]) => mk(id, label))));
-    if (customs.length) more.append(row(customs.map((c) => el('button', { class: 'chip', onclick: () => run('custom', { instruction: c.prompt, name: c.name }) }, c.name))));
-    const sel = el('select', { 'aria-label': 'Translate to' }, LANGS.map((n) => el('option', { value: n }, n)));
-    sel.value = lang;
-    sel.addEventListener('change', (e) => { lang = e.target.value; L.settings.set({ lang }); });
-    more.append(el('div', { class: 'lang' }, 'Translate to ', sel));
-  }
-  if (isScreen) more.append(row(SCREEN_MORE.map(([id, label]) => mk(id, label, { visual: true }))));
-  const toggle = el('button', { class: 'chip more', 'aria-expanded': String(moreOpen) }, moreOpen ? 'Less' : 'More');
-  toggle.addEventListener('click', () => { moreOpen = !moreOpen; renderChips(); });
-  const lastRow = box.lastElementChild; // keep the toggle on the last row of chips to save height
-  (lastRow ? lastRow.querySelector('.items') : box).append(toggle);
-  box.append(more);
 }
 
 function showLocalText() { // OCR text shown straight away: no server call, no limit used
@@ -139,7 +124,7 @@ L.on('act:event', (ev) => {
     setBusy(false); $('answerWrap').hidden = true;
     const what = { text: 'text actions', shots: 'screenshots', visual: 'visual analyses' }[ev.counter] || 'actions';
     const when = ev.period === 'week' ? 'this week' : 'today';
-    banner(`You've used all your ${what} ${when}.`, 'error', { label: 'See plans', fn: () => goto('plan') });
+    banner(`You've used all your ${what} ${when}.`, 'error', { label: 'See plans', fn: () => show('plan') });
   } else if (ev.type === 'auth') { setBusy(false); gate(); }
   else if (ev.type === 'error') { setBusy(false); $('answerWrap').hidden = !current.text; banner(ev.message, 'error'); }
 });
@@ -159,7 +144,7 @@ function sendQuestion() {
 }
 $('send').addEventListener('click', sendQuestion);
 $('q').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendQuestion(); } });
-function autosize() {}
+function autosize() { const q = $('q'); q.style.height = 'auto'; q.style.height = Math.min(80, q.scrollHeight) + 'px'; }
 $('q').addEventListener('input', autosize);
 
 function renderRemain(rem) {
@@ -178,46 +163,18 @@ async function refreshMe() {
 L.on('ctx', (p) => {
   ctx = { text: p.text || '', source: p.source, confidence: p.confidence || 0, preview: p.preview || null, copyFailed: !!p.copyFailed, manual: !!p.manual };
   convo = []; current = null; setBusy(false);
-  $('answerWrap').hidden = true; banner(''); showDebug(null);
+  $('answerWrap').hidden = true; banner('');
   show('ask'); renderContext(); refreshMe();
   if (ctx.source === 'typed') $('q').focus();
 });
 L.on('shot:busy', (p) => {
   ctx = { text: '', source: 'screen', confidence: 0, preview: p.preview };
-  show('ask'); renderContext(); $('answerWrap').hidden = true; showDebug(null);
+  show('ask'); renderContext(); $('answerWrap').hidden = true;
 });
 
 // ---------- history ----------
 const fmt = (ts) => new Date(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-// Chats: each one is a conversation of up to 8 exchanges. A chat that is not full can be continued in the card.
-async function renderChats() {
-  const box = $('chatList'); clear(box);
-  const chats = await L.chats.list();
-  box.append(el('h3', { class: 'sub' }, 'Chats'));
-  if (!chats.length) { box.append(el('p', { class: 'hint' }, 'No chats yet. Highlight some text and ask something.')); return; }
-  chats.slice(0, 50).forEach((c) => {
-    const body = el('div', { class: 'body', hidden: '' });
-    const read = async () => {
-      if (!body.hidden) { body.hidden = true; return; }
-      const full = await L.chats.get(c.id); clear(body);
-      (full ? full.messages : []).forEach((m) => {
-        if (m.role === 'divider') body.append(el('div', { class: 'meta' }, `--- ${m.text} ---`));
-        else body.append(el('div', {}, `${m.role === 'user' ? 'You: ' : ''}${m.role === 'user' ? (m.label || m.content) : m.content}`));
-      });
-      body.hidden = false;
-    };
-    const buttons = [el('button', { onclick: read }, 'Read')];
-    if (!c.full) buttons.push(el('button', { onclick: (e) => { L.chats.resume(c.id); flash(e.target, 'Opened'); } }, 'Continue'));
-    buttons.push(el('button', { onclick: async () => { await L.chats.remove(c.id); renderChats(); } }, 'Delete'));
-    const rows = [el('div', { class: 'meta' }, `${fmt(c.ts)}  ${c.full ? `Full, ${c.cap} of ${c.cap}` : `${c.turns} of ${c.cap} used`}`),
-      el('div', {}, c.title)];
-    if (c.parentTitle) rows.push(el('div', { class: 'meta' }, `Continued from: ${c.parentTitle}`));
-    box.append(el('div', {}, rows, body, el('div', { class: 'row' }, buttons)));
-  });
-  box.append(el('h3', { class: 'sub' }, 'All answers'));
-}
 async function renderHistory() {
-  renderChats();
   const list = $('histList'); clear(list);
   const items = await L.history.list();
   if (!items.length) { list.append(el('p', { class: 'hint' }, 'Nothing here yet. Your answers are saved on this device only.')); return; }
@@ -300,7 +257,7 @@ $('autostart').addEventListener('change', (e) => L.settings.set({ autostart: e.t
 // ---------- dev mode (visible only when the server says dev tools are on) ----------
 function setDevUi(on) {
   $('devTab').hidden = !on; $('devTag').hidden = !on;
-  if (!on && !$('dev').hidden) show(HOME);
+  if (!on && !$('dev').hidden) show('ask');
 }
 function showDebug(d) {
   const box = $('debug');
@@ -360,9 +317,5 @@ $('theme').addEventListener('click', async () => {
 (async function init() {
   $('autostart').parentElement.hidden = L.platform !== 'win32';
   const s = await L.settings.get(); lang = s.lang || 'English'; $('autostart').checked = !!s.autostart;
-  show(HOME); renderContext(); gate();
-  if (MODE === 'popup') { // tell the main process how tall the card is, so the window fits its content
-    let raf = 0;
-    new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => L.resize(Math.ceil(document.body.getBoundingClientRect().height))); }).observe(document.body);
-  }
+  show('ask'); renderContext(); gate();
 })();

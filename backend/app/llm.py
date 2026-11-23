@@ -28,8 +28,28 @@ async def _fake(model: str, messages: list[dict]) -> AsyncIterator[str]:
         yield word + " "
 
 
-async def stream_chat(model: str, messages: list[dict]) -> AsyncIterator[str]:
-    """Yield answer text as it arrives. Reasoning tokens are never forwarded."""
+def estimate_tokens(messages: list[dict]) -> int:
+    """Rough, deliberately a bit high (chars/3). Screenshots are counted as a flat 1500."""
+    n = 0
+    for m in messages:
+        c = m["content"]
+        if isinstance(c, str):
+            n += len(c)
+        else:
+            for part in c:
+                n += len(part.get("text", "")) if part.get("type") == "text" else 4500
+    return n // 3 + 20
+
+
+async def stream_chat(
+    model: str, messages: list[dict], max_tokens: int | None = None, usage: dict | None = None
+) -> AsyncIterator[str]:
+    """Yield answer text as it arrives. Reasoning tokens are never forwarded.
+
+    If `usage` is given it is filled with the provider's token counts and finish_reason when
+    the provider reports them. Leaving the `async with` block (including when the caller is
+    cancelled on Stop or disconnect) closes the connection to the provider, so it stops generating.
+    """
     if settings.dev_mode and settings.dev_fake_llm:
         async for chunk in _fake(model, messages):
             yield chunk
@@ -40,7 +60,7 @@ async def stream_chat(model: str, messages: list[dict]) -> AsyncIterator[str]:
         "model": model,
         "messages": messages,
         "stream": True,
-        "max_tokens": settings.max_output_tokens,
+        "max_tokens": min(max_tokens or settings.max_output_tokens, settings.max_output_tokens),
         "temperature": 0.3,
     }
     if settings.reasoning_effort and model == settings.text_model:
@@ -59,12 +79,26 @@ async def stream_chat(model: str, messages: list[dict]) -> AsyncIterator[str]:
             if data == "[DONE]":
                 break
             try:
-                delta = json.loads(data)["choices"][0]["delta"].get("content")
-            except (ValueError, KeyError, IndexError):
+                obj = json.loads(data)
+            except ValueError:
+                continue
+            if usage is not None:
+                u = obj.get("usage") or (obj.get("x_groq") or {}).get("usage")
+                if u:
+                    usage["prompt_tokens"] = u.get("prompt_tokens", 0)
+                    usage["completion_tokens"] = u.get("completion_tokens", 0)
+                for ch in obj.get("choices") or []:
+                    if ch.get("finish_reason"):
+                        usage["finish_reason"] = ch["finish_reason"]
+            try:
+                delta = obj["choices"][0]["delta"].get("content")
+            except (KeyError, IndexError):
                 continue
             if delta:
                 yield delta
 
 
-async def complete(model: str, messages: list[dict]) -> str:
-    return "".join([c async for c in stream_chat(model, messages)])
+async def complete(
+    model: str, messages: list[dict], max_tokens: int | None = None, usage: dict | None = None
+) -> str:
+    return "".join([c async for c in stream_chat(model, messages, max_tokens, usage)])

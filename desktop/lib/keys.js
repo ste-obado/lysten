@@ -1,4 +1,4 @@
-// Sends Ctrl+C / Ctrl+V / Ctrl+Z to whatever app has focus, with no native modules.
+// Sends Ctrl+C / Ctrl+V to whatever app has focus, with no native modules.
 // Windows keeps ONE hidden PowerShell alive so each keystroke costs milliseconds, not a process launch.
 const { spawn, spawnSync } = require('child_process');
 let ps = null;
@@ -33,22 +33,19 @@ function canAutomate() {
 
 function warm() { if (process.platform === 'win32') ensurePs(); }
 
-const KEY = { copy: 'c', paste: 'v', undo: 'z' }; // combo name -> the letter pressed with Ctrl (Cmd on macOS)
-
 function send(combo) {
-  const k = KEY[combo];
-  if (!k) return false;
   if (process.platform === 'win32') {
-    ensurePs().stdin.write(`^${k}\n`);
+    ensurePs().stdin.write(combo === 'copy' ? '^c\n' : '^v\n');
     return true;
   }
   if (process.platform === 'darwin') {
-    spawn('osascript', ['-e', `tell application "System Events" to keystroke "${k}" using command down`]);
+    spawn('osascript', ['-e',
+      `tell application "System Events" to keystroke "${combo === 'copy' ? 'c' : 'v'}" using command down`]);
     return true;
   }
   if (process.platform === 'linux' && linuxAutomation()) {
     // --clearmodifiers releases the shortcut keys still held down, so no delay trick is needed.
-    spawn('xdotool', ['key', '--clearmodifiers', `ctrl+${k}`], { stdio: 'ignore' });
+    spawn('xdotool', ['key', '--clearmodifiers', combo === 'copy' ? 'ctrl+c' : 'ctrl+v'], { stdio: 'ignore' });
     return true;
   }
   return false;

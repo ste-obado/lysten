@@ -8,15 +8,18 @@ Counters reset at midnight East Africa Time; weekly counters on the ISO week.
 """
 from datetime import datetime, timedelta, timezone
 
+from .config import settings
 from .store import kv
 
 EAT = timezone(timedelta(hours=3))
 
 # None = no separate cap for that counter.
+# tokens_day = daily token budget (input + output, incl. screenshots). It protects you from a few
+# huge requests costing more than many small ones, which an action count alone cannot.
 TIERS = {
-    "free": {"text": 30, "shots": None, "visual_day": None, "visual_week": 3},
-    "student": {"text": 100, "shots": 15, "visual_day": 5, "visual_week": None},
-    "pro": {"text": 200, "shots": None, "visual_day": 20, "visual_week": None},
+    "free": {"text": 30, "shots": None, "visual_day": None, "visual_week": 3, "tokens_day": 60_000},
+    "student": {"text": 100, "shots": 15, "visual_day": 5, "visual_week": None, "tokens_day": 250_000},
+    "pro": {"text": 200, "shots": None, "visual_day": 20, "visual_week": None, "tokens_day": 500_000},
 }
 
 PLANS = {
@@ -38,6 +41,10 @@ LIMIT_KEY = {
     ("visual", "day"): "visual_day",
     ("visual", "week"): "visual_week",
 }
+
+
+class CapacityError(Exception):
+    """The whole service hit its daily spend ceiling (not this user's fault)."""
 
 
 class LimitError(Exception):
@@ -76,6 +83,46 @@ async def consume(uid: str, tier: str, source: str) -> list[str]:
     return taken
 
 
+def _token_keys(uid: str) -> tuple[str, str, int]:
+    stamp, ttl = _period("day")
+    return f"u:{uid}:tokens:day:{stamp}", f"g:tokens:{stamp}", ttl
+
+
+async def reserve_tokens(uid: str, tier: str, n: int) -> dict:
+    """Reserve n tokens against the user's daily budget and the global ceiling.
+
+    Reserving up front (worst case = input estimate + max output) means concurrent requests
+    cannot all slip under the limit. settle_tokens() then corrects it to the real usage.
+    """
+    ukey, gkey, ttl = _token_keys(uid)
+    limit = TIERS[tier]["tokens_day"]
+    g = await kv.incrby(gkey, n, ttl)
+    if g > settings.global_daily_token_ceiling:
+        await kv.incrby(gkey, -n, ttl)
+        raise CapacityError()
+    u = await kv.incrby(ukey, n, ttl)
+    if u > limit:
+        await kv.incrby(ukey, -n, ttl)
+        await kv.incrby(gkey, -n, ttl)
+        raise LimitError("tokens", limit, "day")
+    return {"ukey": ukey, "gkey": gkey, "n": n}
+
+
+async def settle_tokens(res: dict, actual: int) -> None:
+    """Replace the reservation with what was really used (0 if nothing was generated)."""
+    delta = max(0, actual) - res["n"]
+    if delta:
+        for k in (res["ukey"], res["gkey"]):
+            await kv.incrby(k, delta, 2 * 86400)
+
+
+async def tokens_left(uid: str, tier: str) -> dict:
+    ukey, _, _ = _token_keys(uid)
+    limit = TIERS[tier]["tokens_day"]
+    used = int(await kv.get(ukey) or 0)
+    return {"used": used, "limit": limit, "left": max(0, limit - used)}
+
+
 async def refund(keys: list[str]) -> None:
     for k in keys:
         await kv.decr(k)
@@ -86,6 +133,8 @@ async def reset_usage(uid: str) -> None:
     for name, period in LIMIT_KEY:
         key, _ = _key(uid, name, period)
         await kv.delete(key)
+    ukey, _, _ = _token_keys(uid)
+    await kv.delete(ukey)
 
 
 async def remaining(uid: str, tier: str) -> dict:

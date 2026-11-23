@@ -13,6 +13,10 @@ create table if not exists public.payments (
   created_at timestamptz not null default now()
 );
 
+-- Profile and settings (added with the profile/settings endpoints).
+alter table public.profiles add column if not exists display_name text check (char_length(display_name) <= 60);
+alter table public.profiles add column if not exists settings jsonb not null default '{}'::jsonb;
+
 alter table public.profiles enable row level security;
 alter table public.payments enable row level security;
 

@@ -6,13 +6,9 @@
   "scripts": {
     "start": "electron .",
     "dist:win": "electron-builder --win --publish never",
-    "dist:linux": "electron-builder --linux --publish never",
-    "card": "npm --prefix card install && npm --prefix card run build",
-    "predist:win": "npm run card",
-    "predist:linux": "npm run card"
+    "dist:linux": "electron-builder --linux --publish never"
   },
   "dependencies": {
-    "docx": "^9.16.0",
     "tesseract.js": "^5.1.1"
   },
   "devDependencies": {
@@ -24,12 +20,7 @@
     "productName": "Lysten",
     "files": [
       "**/*",
-      "!config.example.json",
-      "!card/node_modules/**",
-      "!card/src/**",
-      "!card/*.json",
-      "!card/*.js",
-      "!card/index.html"
+      "!config.example.json"
     ],
     "asarUnpack": [
       "node_modules/tesseract.js/**",

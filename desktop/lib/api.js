@@ -63,10 +63,10 @@ const getJson = (route) => request('GET', route);
 const postJson = (route, body) => request('POST', route, body);
 
 // Server-sent events over fetch; every event is passed to onEvent as a plain object.
-async function stream(route, body, onEvent, signal) {
+async function stream(route, body, onEvent) {
   let r;
-  try { r = await fetch(cfg.apiUrl + route, { method: 'POST', headers: await headers(), body: JSON.stringify(body), signal }); }
-  catch { if (signal && signal.aborted) return; onEvent({ type: 'error', message: "Can't reach Lysten. Check your connection." }); return; }
+  try { r = await fetch(cfg.apiUrl + route, { method: 'POST', headers: await headers(), body: JSON.stringify(body) }); }
+  catch { onEvent({ type: 'error', message: "Can't reach Lysten. Check your connection." }); return; }
   if (r.status === 401) { onEvent({ type: 'auth' }); return; }
   if (r.status === 429) { const j = await r.json().catch(() => ({})); onEvent({ type: 'limit', ...(j.detail || {}) }); return; }
   if (!r.ok) {
@@ -89,7 +89,7 @@ async function stream(route, body, onEvent, signal) {
         if (line) { try { onEvent(JSON.parse(line.slice(6))); } catch {} }
       }
     }
-  } catch { if (signal && signal.aborted) return; onEvent({ type: 'error', message: 'The connection dropped. Try again.' }); }
+  } catch { onEvent({ type: 'error', message: 'The connection dropped. Try again.' }); }
 }
 
 module.exports = { init, signIn, signUp, signOut, authState, getJson, postJson, stream };

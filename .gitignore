@@ -1,9 +1,8 @@
 node_modules/
-modules/
 dist/
 .env
+.env.prod
 __pycache__/
 .pytest_cache/
 *.pyc
 desktop/config.json
-*.zip

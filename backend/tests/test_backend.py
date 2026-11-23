@@ -1,9 +1,12 @@
+import base64
 import hashlib
 import hmac
 import json
 import os
 
 os.environ["AUTH_DISABLED"] = "true"
+os.environ["RATE_USER_PER_MIN"] = "1000"  # rate limiting has its own tests below
+os.environ["RATE_IP_PER_MIN"] = "1000"
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,6 +18,8 @@ from app.store import kv
 
 client = TestClient(main.app)
 UID = "dev-user"
+# Smallest thing that passes the server's "is this really a JPEG" check.
+JPEG = base64.b64encode(b"\xff\xd8\xff\xe0" + b"0" * 32).decode()
 
 
 @pytest.fixture(autouse=True)
@@ -22,10 +27,11 @@ def fresh(monkeypatch):
     kv.d.clear()
     db._mem_profiles.clear()
     db._mem_payments.clear()
+    db._mem_payment_rows.clear()
     db._pcache.clear()
     calls = {"n": 0}
 
-    async def fake_stream(model, messages):
+    async def fake_stream(model, messages, max_tokens=None, usage=None):
         calls["n"] += 1
         calls["model"] = model
         for part in ("Hello ", "world"):
@@ -33,7 +39,7 @@ def fresh(monkeypatch):
 
     monkeypatch.setattr(main, "stream_chat", fake_stream)
 
-    async def fake_complete(model, messages):
+    async def fake_complete(model, messages, max_tokens=None, usage=None):
         return 'noise [{"q":"What is X?","a":"Y"},{"q":"Z?","a":"W"}] more'
 
     monkeypatch.setattr(main, "complete", fake_complete)
@@ -80,9 +86,9 @@ def test_cache_is_free_and_short_only(fresh):
 
 def test_visual_limit_free_is_3_per_week(fresh):
     for _ in range(3):
-        assert act(action="explain_chart", source="screen_visual", text="", image_b64="AAAA").status_code == 200
+        assert act(action="explain_chart", source="screen_visual", text="", image_b64=JPEG).status_code == 200
     assert fresh["model"] == settings.vision_model
-    r = act(action="explain_chart", source="screen_visual", text="", image_b64="AAAA")
+    r = act(action="explain_chart", source="screen_visual", text="", image_b64=JPEG)
     assert r.status_code == 429 and r.json()["detail"]["counter"] == "visual"
 
 
@@ -95,15 +101,15 @@ def test_ocr_counts_text_and_shot_not_visual():
 def test_student_screenshot_cap_15_and_visual_5():
     db._mem_profiles[UID] = {"tier": "student", "tier_expires_at": db.datetime.now(db.timezone.utc) + db.timedelta(days=1)}
     for _ in range(5):
-        assert act(action="copy_table", source="screen_visual", text="", image_b64="AAAA").status_code == 200
-    assert act(action="copy_table", source="screen_visual", text="", image_b64="AAAA").status_code == 429
+        assert act(action="copy_table", source="screen_visual", text="", image_b64=JPEG).status_code == 200
+    assert act(action="copy_table", source="screen_visual", text="", image_b64=JPEG).status_code == 429
     for _ in range(10):  # 10 more screenshots via OCR -> 15 total
         assert act(source="screen_ocr").status_code == 200
     assert act(source="screen_ocr").status_code == 429
 
 
 def test_failure_refunds(monkeypatch):
-    async def boom(model, messages):
+    async def boom(model, messages, max_tokens=None, usage=None):
         raise RuntimeError("down")
         yield  # pragma: no cover
 
@@ -118,7 +124,7 @@ def test_validation():
     assert act(action="nope").status_code == 400
     assert act(action="explain", text="  ").status_code == 400
     assert act(action="explain_chart", source="screen_visual", text="", image_b64=None).status_code == 400
-    assert act(action="explain", image_b64="AAAA").status_code == 400
+    assert act(action="explain", image_b64=JPEG).status_code == 400
     assert act(action="custom", instruction="").status_code == 400
     assert client.post("/v1/act", json={"action": "chat", "source": "typed", "instruction": "hi"}).status_code == 200
 
@@ -255,3 +261,264 @@ def test_prod_refuses_dev_flags(monkeypatch):
     with pytest.raises(RuntimeError):
         with TestClient(main.app):
             pass
+
+
+# ---------- cost-protection upgrades ----------
+
+def test_history_is_capped_server_side(monkeypatch):
+    seen = {}
+
+    async def spy(model, messages, max_tokens=None, usage=None):
+        seen["messages"] = messages
+        yield "ok"
+
+    monkeypatch.setattr(main, "stream_chat", spy)
+    hist = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}" + "x" * 5000} for i in range(20)]
+    r = client.post("/v1/act", json={"action": "chat", "source": "typed", "instruction": "hi", "history": hist})
+    assert r.status_code == 200
+    kept = seen["messages"][1:-1]  # minus system prompt and the new question
+    assert len(kept) <= 6 and all(len(m["content"]) <= 2000 for m in kept)
+    assert kept[-1]["content"].startswith("m19")  # the most recent ones survive
+
+
+def test_oversized_input_and_images_are_refused():
+    assert act(text="x" * 6000, instruction="y" * 500, history=[]).status_code == 200  # within caps
+    old = settings.max_input_chars
+    settings.max_input_chars = 100
+    try:
+        assert act(text="x" * 200).status_code == 413
+    finally:
+        settings.max_input_chars = old
+    big = base64.b64encode(b"\xff\xd8\xff" + b"0" * 5_000_000).decode()
+    assert act(action="explain_chart", source="screen_visual", text="", image_b64=big).status_code == 413
+    notimg = base64.b64encode(b"hello world, definitely not a jpeg").decode()
+    assert act(action="explain_chart", source="screen_visual", text="", image_b64=notimg).status_code == 400
+    assert act(action="explain_chart", source="screen_visual", text="", image_b64="@@not base64@@").status_code == 400
+
+
+def test_output_cap_is_passed_per_action(monkeypatch):
+    seen = {}
+
+    async def spy(model, messages, max_tokens=None, usage=None):
+        seen["max"] = max_tokens
+        yield "ok"
+
+    monkeypatch.setattr(main, "stream_chat", spy)
+    act(action="define", text="osmosis")
+    short = seen["max"]
+    act(action="debug_code", text="print(1)")
+    assert short < seen["max"] <= settings.max_output_tokens
+    act(action="translate", text="hi")
+    small = seen["max"]
+    act(action="translate", text="word " * 1000)
+    assert small < seen["max"] <= settings.max_output_tokens  # scales with the input, never above the ceiling
+
+
+def test_daily_token_budget_blocks_with_tokens_counter():
+    kv.d.clear()
+    big = "word " * 1200  # ~2k tokens in, so a free user (60k) runs out well before the 30-action cap
+    codes = [act(text=big).status_code for _ in range(30)]
+    assert 429 in codes and codes.index(429) < 29
+    r = act(text=big)
+    assert r.json()["detail"]["counter"] == "tokens"
+    me = client.get("/me").json()
+    assert me["tokens"]["left"] <= me["tokens"]["limit"]
+    # the refused request must not have been charged as an action
+    assert me["remaining"]["text_day"]["used"] == codes.index(429)
+
+
+def test_tokens_settle_to_real_usage(monkeypatch):
+    async def reported(model, messages, max_tokens=None, usage=None):
+        usage.update(prompt_tokens=100, completion_tokens=50)
+        yield "short answer"
+
+    monkeypatch.setattr(main, "stream_chat", reported)
+    act()
+    assert client.get("/me").json()["tokens"]["used"] == 150  # not the worst-case reservation
+
+
+def test_global_spend_ceiling_returns_503():
+    old = settings.global_daily_token_ceiling
+    settings.global_daily_token_ceiling = 10
+    try:
+        r = act()
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "capacity"
+        assert client.get("/me").json()["remaining"]["text_day"]["used"] == 0  # not charged
+        assert client.get("/me").json()["tokens"]["used"] == 0
+    finally:
+        settings.global_daily_token_ceiling = old
+
+
+def test_rate_limit_per_user():
+    old = settings.rate_user_per_min
+    settings.rate_user_per_min = 3
+    try:
+        assert [act().status_code for _ in range(4)] == [200, 200, 200, 429]
+        r = act()
+        assert r.json()["detail"]["code"] == "rate" and "retry-after" in r.headers
+    finally:
+        settings.rate_user_per_min = old
+
+
+def test_active_stream_cap_and_release():
+    old = settings.max_streams_per_user
+    settings.max_streams_per_user = 1
+    try:
+        kv.d["st:dev-user"] = (1, None)  # one answer already streaming
+        r = act()
+        assert r.status_code == 429 and r.json()["detail"]["code"] == "busy"
+        assert kv.d["st:dev-user"][0] == 1  # the refused request did not leak a slot
+        kv.d.pop("st:dev-user")
+        assert act().status_code == 200
+        assert kv.d["st:dev-user"][0] == 0  # slot released after the answer finished
+    finally:
+        settings.max_streams_per_user = old
+
+
+def test_stop_before_any_output_is_not_charged(monkeypatch):
+    import asyncio
+
+    async def stalls(model, messages, max_tokens=None, usage=None):
+        raise asyncio.CancelledError()
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(main, "stream_chat", stalls)
+    try:
+        act()
+    except BaseException:
+        pass
+    assert kv.d.get("st:dev-user", (0,))[0] == 0  # stream slot freed
+    assert client.get("/me").json()["remaining"]["text_day"]["used"] == 0
+    assert client.get("/me").json()["tokens"]["used"] == 0
+
+
+def test_counters_always_expire_in_memory_store():
+    import asyncio
+    asyncio.run(kv.incrby("t:k", 5, 100))
+    assert kv.d["t:k"][0] == 5 and kv.d["t:k"][1] is not None
+    asyncio.run(kv.incrby("t:k", -50, 100))
+    assert kv.d["t:k"][0] == 0  # never negative
+
+
+def test_revision_pack_is_size_capped_and_charges_tokens():
+    items = [{"text": "t" * 1500, "answer": "a" * 1500} for _ in range(10)]
+    assert client.post("/v1/revision-pack", json={"kind": "quiz", "items": items}).status_code == 413
+    r = client.post("/v1/revision-pack", json={"kind": "flashcards", "items": [{"text": "a", "answer": "b"}]})
+    assert r.status_code == 200 and client.get("/me").json()["tokens"]["used"] > 0
+
+
+# ---------- profile, settings, history, deletion, abuse control ----------
+
+def test_profile_read_and_edit():
+    r = client.get("/profile").json()
+    assert r["tier"] == "free" and r["display_name"] is None and r["email"]
+    r = client.patch("/profile", json={"display_name": "  Steve   O  "}).json()
+    assert r["display_name"] == "Steve O"  # whitespace cleaned
+    assert client.get("/me").json()["display_name"] == "Steve O"
+    assert client.patch("/profile", json={"display_name": "x" * 61}).status_code == 422
+    assert client.patch("/profile", json={"display_name": ""}).json()["display_name"] is None  # clears it
+    # users cannot grant themselves a plan through the profile endpoint
+    client.patch("/profile", json={"tier": "pro", "expires_at": "2099-01-01T00:00:00Z"})
+    assert client.get("/profile").json()["tier"] == "free"
+
+
+def test_settings_defaults_patch_and_validation():
+    d = client.get("/settings").json()
+    assert d == {"theme": "dark", "language": "English", "text_size": "medium",
+                 "actions_collapsed": True, "hotkey": ""}
+    r = client.patch("/settings", json={"theme": "light", "hotkey": "Ctrl+Shift+Space"}).json()
+    assert r["theme"] == "light" and r["hotkey"] == "Ctrl+Shift+Space" and r["text_size"] == "medium"
+    r = client.patch("/settings", json={"text_size": "large"}).json()
+    assert r["theme"] == "light" and r["text_size"] == "large"  # earlier change kept (partial update)
+    assert client.get("/settings").json() == r
+    assert client.patch("/settings", json={"theme": "neon"}).status_code == 422
+    assert client.patch("/settings", json={"hotkey": "Ctrl+<script>"}).status_code == 422
+    assert client.get("/settings").json() == r  # rejected edits change nothing
+
+
+def test_settings_do_not_break_plans():
+    db._mem_profiles[UID] = {"tier": "student", "tier_expires_at": db.datetime.now(db.timezone.utc) + db.timedelta(days=1)}
+    client.patch("/settings", json={"theme": "light"})
+    client.patch("/profile", json={"display_name": "A"})
+    assert client.get("/profile").json()["tier"] == "student"  # tier survives profile/settings writes
+
+
+def test_payment_history_and_delete_flow(monkeypatch):
+    assert client.get("/payments/history").json() == {"payments": []}
+    import asyncio
+    asyncio.run(db.process_successful_payment("ref_1", UID, "student_weekly", 99))
+    h = client.get("/payments/history").json()["payments"]
+    assert len(h) == 1 and h[0]["label"] == "Student, 1 week" and h[0]["amount_kes"] == 99
+    # needs the word DELETE, and an active plan needs an explicit second confirmation
+    assert client.post("/account/delete", json={"confirm": "yes"}).status_code == 400
+    r = client.post("/account/delete", json={"confirm": "DELETE"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "active_plan"
+    r = client.post("/account/delete", json={"confirm": "DELETE", "keep_going_with_active_plan": True})
+    assert r.json() == {"deleted": True}
+    assert UID not in db._mem_profiles and client.get("/payments/history").json() == {"payments": []}
+
+
+def test_unverified_email_is_refused_when_enforced():
+    from app.auth import current_user
+    main.app.dependency_overrides[current_user] = lambda: {"id": "u2", "email": "a@b.c", "email_verified": False}
+    settings.require_verified_email = True
+    try:
+        r = act()
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "verify_email"
+        assert client.get("/profile").status_code == 200  # can still see/fix the account
+        settings.require_verified_email = False
+        assert act().status_code == 200
+    finally:
+        settings.require_verified_email = False
+        main.app.dependency_overrides.clear()
+
+
+def test_many_free_accounts_from_one_ip(caplog):
+    from app.auth import current_user
+    old = (settings.max_accounts_per_ip_day, settings.warn_accounts_per_ip)
+    settings.max_accounts_per_ip_day, settings.warn_accounts_per_ip = 2, 1
+    codes = []
+    try:
+        for i in range(4):
+            main.app.dependency_overrides[current_user] = lambda i=i: {"id": f"acc{i}", "email": "a@b.c", "email_verified": True}
+            codes.append(act().status_code)
+        main.app.dependency_overrides[current_user] = lambda: {"id": "acc0", "email": "a@b.c", "email_verified": True}
+        assert act().status_code == 200  # an account already seen today keeps working
+    finally:
+        settings.max_accounts_per_ip_day, settings.warn_accounts_per_ip = old
+        main.app.dependency_overrides.clear()
+    assert codes == [200, 200, 429, 429]
+
+
+# ---------- deploy safety ----------
+
+def test_ready_endpoint():
+    assert client.get("/ready").json() == {"ok": True}
+
+
+def test_prod_refuses_to_start_with_missing_settings():
+    import asyncio
+    saved = {k: getattr(settings, k) for k in ("env", "auth_disabled", "dev_mode", "dev_fake_llm", "redis_url",
+             "groq_api_key", "supabase_url", "supabase_service_key", "supabase_anon_key",
+             "supabase_jwt_secret", "paystack_secret", "paystack_callback_url")}
+    async def start():
+        async with main.lifespan(main.app):
+            pass
+    try:
+        settings.env, settings.auth_disabled, settings.dev_mode, settings.dev_fake_llm = "prod", False, False, False
+        settings.redis_url = "redis://x"
+        settings.groq_api_key = settings.supabase_url = settings.supabase_service_key = ""
+        settings.supabase_anon_key = settings.supabase_jwt_secret = ""
+        settings.paystack_callback_url = "http://127.0.0.1:8000/payments/done"
+        try:
+            asyncio.run(start())
+            assert False, "should have refused"
+        except RuntimeError as e:
+            assert "GROQ_API_KEY" in str(e) and "SUPABASE_URL" in str(e) and "https" in str(e)
+        settings.groq_api_key, settings.supabase_url = "g", "https://x.supabase.co"
+        settings.supabase_service_key, settings.supabase_anon_key = "s", "a"
+        settings.paystack_secret, settings.paystack_callback_url = "p", "https://lysten.example/payments/done"
+        asyncio.run(start())  # all present: starts
+    finally:
+        for k, v in saved.items():
+            setattr(settings, k, v)

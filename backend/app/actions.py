@@ -74,3 +74,23 @@ def build_messages(req) -> tuple[str, list[dict]]:
         body += f"\nExtra request from the user: {req.instruction}"
     msgs.append({"role": "user", "content": body})
     return settings.text_model, msgs
+
+
+# Output cap per action, in tokens. This is the TOTAL the provider may generate, and the reasoning
+# model's hidden thinking counts against it, so these are not tight. If answers get cut off, the
+# "finish=length" warning in the logs shows which action needs more.
+MAX_OUT = {
+    "explain": 600, "summarize": 500, "simplify": 600, "define": 400, "extract_data": 600,
+    "debug_code": 800, "check_fine_print": 800, "reply_options": 500, "chat": 700, "custom": 700,
+    "explain_chart": 600, "explain_image": 600, "copy_table": 800, "copy_csv": 800, "mpesa_extract": 800,
+}
+# Actions whose answer is about as long as the input: scale the cap to the input instead.
+SCALED = {"translate", "rewrite", "fix_grammar", "formal", "shorten"}
+
+
+def max_tokens_for(req) -> int:
+    """Output cap for this request: fixed per action, or proportional to the text for rewrites."""
+    if req.action in SCALED:
+        # ~1 token per 3 chars in, up to 1.5x out for translation, plus room for reasoning.
+        return min(settings.max_output_tokens, max(400, len(req.text) // 2 + 300))
+    return min(settings.max_output_tokens, MAX_OUT.get(req.action, 600))
