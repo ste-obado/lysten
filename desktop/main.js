@@ -46,6 +46,15 @@ function createWindow() {
 }
 
 // The page reports its content height; the popup window follows it (and stays on screen).
+ipcMain.handle('open:external', async (_e, value) => {
+  try {
+    const url = new URL(String(value || ''));
+    if (!['http:', 'https:'].includes(url.protocol)) return false;
+    await shell.openExternal(url.toString());
+    return true;
+  } catch { return false; }
+});
+
 ipcMain.handle('resize', (_e, h) => {
   if (!win || win.isDestroyed()) return;
   const height = Math.max(120, Math.min(520, Math.round(h)));
@@ -207,20 +216,8 @@ ipcMain.handle('act', async (_e, req) => {
   running.set(req.id, ac);
   try {
     await api.stream('/v1/act', body, (ev) => { if (win && !win.isDestroyed()) win.webContents.send('act:event', { id: req.id, ...ev }); }, ac.signal);
-    return { ok: true };
-  } catch (err) {
-    // Keep an unexpected main-process failure from leaving the React card stuck in "streaming".
-    if (win && !win.isDestroyed()) {
-      win.webContents.send('act:event', {
-        id: req.id,
-        type: 'error',
-        message: 'Something went wrong while processing your request. Please try again.',
-      });
-    }
-    return { ok: false, error: 'The request could not be completed.' };
-  } finally {
-    running.delete(req.id);
-  }
+  } finally { running.delete(req.id); }
+  return { ok: true };
 });
 ipcMain.handle('act:cancel', (_e, id) => { const ac = running.get(id); if (ac) ac.abort(); return true; });
 

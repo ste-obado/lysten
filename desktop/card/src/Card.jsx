@@ -13,6 +13,53 @@ const SunIcon = () => <Svg><circle cx="8" cy="8" r="2.8" /><path d="M8 1.5v1.6M8
 const MoonIcon = () => <Svg><path d="M13 9.6A5.4 5.4 0 0 1 6.4 3a5.4 5.4 0 1 0 6.6 6.6z" strokeLinejoin="round" /></Svg>;
 const DotsIcon = () => <Svg><path d="M3 8h.01M8 8h.01M13 8h.01" strokeLinecap="round" strokeWidth="2.6" /></Svg>;
 
+// A small, dependency-free Markdown renderer for model replies. It renders text as
+// React nodes (never injects HTML), and only makes http(s) links clickable.
+function InlineMarkdown({ text }) {
+  const parts = [];
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|https?:\/\/[^\s<>]+)/g;
+  let last = 0; let match; let index = 0;
+  while ((match = pattern.exec(text))) {
+    if (match.index > last) parts.push(text.slice(last, match.index));
+    const token = match[0];
+    if (token.startsWith('**')) parts.push(<strong key={index++}>{token.slice(2, -2)}</strong>);
+    else if (token.startsWith('`')) parts.push(<code key={index++}>{token.slice(1, -1)}</code>);
+    else if (token.startsWith('*')) parts.push(<em key={index++}>{token.slice(1, -1)}</em>);
+    else {
+      const href = token.replace(/[),.!?]+$/, '');
+      const tail = token.slice(href.length);
+      parts.push(<a key={index++} href={href} onClick={(e) => { e.preventDefault(); window.lysten.openExternal?.(href); }}>{href}</a>);
+      if (tail) parts.push(tail);
+    }
+    last = pattern.lastIndex;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+function MarkdownAnswer({ text }) {
+  const lines = String(text || '').replace(/\r/g, '').split('\n');
+  const blocks = []; let paragraph = []; let list = []; let code = []; let inCode = false; let codeLang = '';
+  const flushParagraph = () => { if (paragraph.length) { blocks.push(<p key={`p${blocks.length}`}><InlineMarkdown text={paragraph.join(' ')} /></p>); paragraph = []; } };
+  const flushList = () => { if (list.length) { const ordered = list[0].ordered; const Tag = ordered ? 'ol' : 'ul'; blocks.push(<Tag key={`l${blocks.length}`}>{list.map((item, i) => <li key={i}><InlineMarkdown text={item.text} /></li>)}</Tag>); list = []; } };
+  lines.forEach((line) => {
+    const fence = line.match(/^\s*```\s*([\w+-]*)/);
+    if (fence) { flushParagraph(); flushList(); if (inCode) { blocks.push(<pre className="code-block" key={`c${blocks.length}`}><code>{code.join('\n')}</code></pre>); code = []; inCode = false; codeLang = ''; } else { inCode = true; codeLang = fence[1]; } return; }
+    if (inCode) { code.push(line); return; }
+    if (!line.trim()) { flushParagraph(); flushList(); return; }
+    const heading = line.match(/^\s{0,3}(#{1,3})\s+(.+)$/);
+    if (heading) { flushParagraph(); flushList(); const Tag = `h${heading[1].length}`; blocks.push(<Tag key={`h${blocks.length}`}><InlineMarkdown text={heading[2]} /></Tag>); return; }
+    const item = line.match(/^\s*(?:([-*+])|(\d+)[.)])\s+(.+)$/);
+    if (item) { flushParagraph(); const ordered = !!item[2]; if (list.length && list[0].ordered !== ordered) flushList(); list.push({ ordered, text: item[3] }); return; }
+    if (/^\s*>/.test(line)) { flushParagraph(); flushList(); blocks.push(<blockquote key={`q${blocks.length}`}><InlineMarkdown text={line.replace(/^\s*>\s?/, '')} /></blockquote>); return; }
+    if (/^\s*---+\s*$/.test(line)) { flushParagraph(); flushList(); blocks.push(<hr key={`r${blocks.length}`} />); return; }
+    flushList(); paragraph.push(line.trim());
+  });
+  flushParagraph(); flushList();
+  if (inCode && code.length) blocks.push(<pre className="code-block" key={`c${blocks.length}`}><code>{code.join('\n')}</code></pre>);
+  return <div className="markdown">{blocks}</div>;
+}
+
 // ---------- pieces ----------
 function Header({ pinned, onPin, onClose }) {
   return (
@@ -118,7 +165,7 @@ function Thread({ s }) {
         const settled = m.status !== 'streaming';
         return (
           <div key={m.key} className="reply">
-            <div className={`answer${m.status === 'streaming' ? ' streaming' : ''}`}>{toPlain(m.text)}</div>
+            <div className={`answer${m.status === 'streaming' ? ' streaming' : ''}`}><MarkdownAnswer text={m.text} /></div>
             {m.status === 'stopped' && <span className="tag">Stopped</span>}
             {m === lastAi && settled && (
               <div className="tools-row">
@@ -210,6 +257,18 @@ export default function Card() {
           <ContextChip ctx={s.ctx} />
           {tip && <p className="note">{tip}</p>}
           {canAct && <ActionsFold s={s} />}
+          {!s.thread.length && (
+            <section className="welcome">
+              <div className="welcome-mark">✳</div>
+              <div className="welcome-title">What can I help with?</div>
+              <div className="welcome-sub">Ask about your selection, screen, or anything on your mind.</div>
+              <div className="suggestions">
+                <button onClick={() => s.ask('Explain this in simple terms')}>Explain simply</button>
+                <button onClick={() => s.ask('Summarize the key points')}>Summarize</button>
+                <button onClick={() => s.ask('Give me an example')}>Give an example</button>
+              </div>
+            </section>
+          )}
           <Thread s={s} />
           <Notice notice={s.notice} />
           {s.dev && s.debug && <p className="debug">{s.debug.cached ? 'dev: served from cache, no AI call'
