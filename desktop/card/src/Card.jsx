@@ -11,6 +11,7 @@ const SendIcon = () => <Svg><path d="M8 13V3.5M3.8 7.5L8 3.3l4.2 4.2" strokeLine
 const StopIcon = () => <Svg fill><rect x="4" y="4" width="8" height="8" rx="1" /></Svg>;
 const SunIcon = () => <Svg><circle cx="8" cy="8" r="2.8" /><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1" strokeLinecap="round" /></Svg>;
 const MoonIcon = () => <Svg><path d="M13 9.6A5.4 5.4 0 0 1 6.4 3a5.4 5.4 0 1 0 6.6 6.6z" strokeLinejoin="round" /></Svg>;
+const DownIcon = () => <Svg><path d="M8 3v9.5M3.8 8.5L8 12.7l4.2-4.2" strokeLinecap="round" strokeLinejoin="round" /></Svg>;
 const DotsIcon = () => <Svg><path d="M3 8h.01M8 8h.01M13 8h.01" strokeLinecap="round" strokeWidth="2.6" /></Svg>;
 
 // A small, dependency-free Markdown renderer for model replies. It renders text as
@@ -195,11 +196,14 @@ function ActionsFold({ s }) {
 function Thread({ s }) {
   const { thread, busy, copiedKey } = s;
   const ref = useRef(null); const stick = useRef(true);
+  const [away, setAway] = useState(false); // scrolled up from the newest text: show the jump button
   useLayoutEffect(() => { const el = ref.current; if (el && stick.current) el.scrollTop = el.scrollHeight; }, [thread]);
   if (!thread.length) return null;
   const lastAi = [...thread].reverse().find((m) => m.kind === 'ai');
-  const onScroll = (e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; };
+  const onScroll = (e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; setAway(!stick.current); };
+  const toLatest = () => { const el = ref.current; if (el) { stick.current = true; el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); setAway(false); } };
   return (
+    <div className="thread-wrap">
     <div className="thread" ref={ref} onScroll={onScroll} role="log" aria-busy={busy}>
       {thread.map((m) => {
         if (m.kind === 'user') return <div key={m.key} className="bubble">{m.text}</div>;
@@ -227,6 +231,8 @@ function Thread({ s }) {
           </div>
         );
       })}
+    </div>
+    {away && <button className="to-latest" onClick={toLatest} aria-label="Jump to latest" title="Jump to latest"><DownIcon /></button>}
     </div>
   );
 }
@@ -299,7 +305,7 @@ export default function Card() {
   const tip = contextTip(s.ctx);
 
   return (
-    <div className="card" data-actions={s.actionsOpen ? 'open' : 'closed'}>
+    <div className="card" data-actions={s.actionsOpen ? 'open' : 'closed'} data-panel={s.chatPanelOpen ? 'open' : 'closed'}>
       <Header pinned={s.pinned} onPin={s.togglePin} onClose={s.close} onCapture={() => window.lysten.captureScreen?.()} />
       <ConversationManager s={s} />
       {!s.loggedIn ? (
@@ -311,7 +317,6 @@ export default function Card() {
         <>
           <ContextChip ctx={s.ctx} />
           {tip && <p className="note">{tip}</p>}
-          {canAct && <ActionsFold s={s} />}
           {!s.thread.length && (
             <section className="welcome">
               <div className="welcome-title">{s.name ? `Hello ${s.name}, what's on today?` : "Hello, what's on today?"}</div>
@@ -327,6 +332,7 @@ export default function Card() {
           <Notice notice={s.notice} />
           {s.dev && s.debug && <p className="debug">{s.debug.cached ? 'dev: served from cache, no AI call'
             : `dev: ${s.debug.model}, ${s.debug.source}, first word ${s.debug.first_token_ms} ms, total ${s.debug.total_ms} ms`}</p>}
+          {canAct && <ActionsFold s={s} />}
           <Composer s={s} />
         </>
       )}

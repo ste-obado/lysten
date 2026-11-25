@@ -324,12 +324,21 @@ export function useCard() {
     const onScheme = (e) => setSystemDark(e.matches);
     document.addEventListener('keydown', onKey); darkQuery.addEventListener('change', onScheme);
     loadPrefs(); checkAuth().then((ok) => ok && refreshMe()); refreshChats();
-    // The main process sizes the popup window to the card's height.
-    let raf = 0;
-    const ro = new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => L.resize(Math.ceil(document.body.getBoundingClientRect().height))); });
-    ro.observe(document.body);
-    return () => { document.removeEventListener('keydown', onKey); darkQuery.removeEventListener('change', onScheme); ro.disconnect(); };
+    return () => { document.removeEventListener('keydown', onKey); darkQuery.removeEventListener('change', onScheme); };
   }, [loadPrefs, checkAuth, refreshMe, refreshChats]);
+
+  // Window sizing. No conversation: the window follows the card's height. Conversation: the window takes a fixed
+  // chat size once and the thread scrolls inside it (see [data-mode] in card.css and the `resize` handler in main.js).
+  const chatMode = thread.length > 0;
+  useEffect(() => {
+    document.documentElement.dataset.mode = chatMode ? 'chat' : 'compact';
+    if (chatMode) { L.resize({ mode: 'chat' }); return undefined; }
+    let raf = 0;
+    const measure = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => L.resize({ mode: 'compact', h: Math.ceil(document.body.getBoundingClientRect().height) })); };
+    const ro = new ResizeObserver(measure);
+    ro.observe(document.body); measure();
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); };
+  }, [chatMode]);
 
   return {
     ctx, thread, busy, loggedIn, customs, prefs, name, remaining, tier, dev, debug, notice, pinned, copiedKey, focusTick,
