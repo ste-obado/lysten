@@ -30,7 +30,10 @@ ACTIONS = {
     "formal": dict(kind="text", replace=True, prompt="Rewrite this in a professional, polite tone. Keep the meaning. Output only the rewritten text."),
     "shorten": dict(kind="text", replace=True, prompt="Make this shorter while keeping the key points. Output only the shortened text."),
     # Free-form: typed questions, follow-ups, and the user's saved custom actions.
-    "chat": dict(kind="chat", prompt="Answer the question. Use the provided context if there is any."),
+    "chat": dict(kind="chat", prompt=(
+        "Answer the question. Use the provided context if there is any. "
+        "Follow how the user wants it (for example 'answers only' or 'step by step'). "
+        "You cannot create files. If the user asks for a PDF or Word file, just write the full content as your answer: the app saves it.")),
     "custom": dict(kind="text", prompt=""),
     # Screenshot actions that need the vision model.
     "explain_chart": dict(kind="image", prompt="Explain what this chart or diagram shows: the main trend, key numbers and the takeaway."),
@@ -44,7 +47,15 @@ ACTIONS = {
 }
 
 
-def build_messages(req) -> tuple[str, list[dict]]:
+SCREEN_CHAT = (
+    "The user selected a screenshot and typed a request about it. Do what the request says, using what is visible in the image. "
+    "If it contains questions or exercises, answer them. Follow how the user wants it (for example 'answers only', "
+    "'step by step', or a short reply). You cannot create files. If the user asks for a PDF or Word file, "
+    "just write the full content as your answer: the app saves it."
+)
+
+
+def build_messages(req, tier: str = "free") -> tuple[str, list[dict]]:
     spec = ACTIONS[req.action]
     msgs: list[dict] = [{"role": "system", "content": SYSTEM}]
     msgs += [{"role": m.role, "content": m.content} for m in req.history]
@@ -60,20 +71,29 @@ def build_messages(req) -> tuple[str, list[dict]]:
         msgs.append({"role": "user", "content": content})
         return settings.vision_model, msgs
 
+    if spec["kind"] == "chat" and req.image_b64:
+        # A typed request about a screenshot: the model looks at the image itself, not the OCR text.
+        content = [
+            {"type": "text", "text": f"{SCREEN_CHAT}\n\nRequest: {req.instruction}"},
+            {"type": "image_url", "image_url": {"url": f"data:{req.mime};base64,{req.image_b64}"}},
+        ]
+        msgs.append({"role": "user", "content": content})
+        return settings.vision_model, msgs
+
     if spec["kind"] == "chat":
         if req.text:
             body = f"Context:\n---\n{req.text}\n---\n\nQuestion: {req.instruction}"
         else:
             body = req.instruction
         msgs.append({"role": "user", "content": f"{spec['prompt']}\n\n{body}"})
-        return settings.text_model, msgs
+        return settings.text_model_for(tier), msgs
 
     prompt = req.instruction if req.action == "custom" else spec["prompt"].replace("{lang}", req.language)
     body = f"{prompt}\n{GUARD}\n---\n{req.text}\n---"
     if req.action != "custom" and req.instruction:
         body += f"\nExtra request from the user: {req.instruction}"
     msgs.append({"role": "user", "content": body})
-    return settings.text_model, msgs
+    return settings.text_model_for(tier), msgs
 
 
 # Output cap per action, in tokens. This is the TOTAL the provider may generate, and the reasoning
@@ -93,4 +113,6 @@ def max_tokens_for(req) -> int:
     if req.action in SCALED:
         # ~1 token per 3 chars in, up to 1.5x out for translation, plus room for reasoning.
         return min(settings.max_output_tokens, max(400, len(req.text) // 2 + 300))
+    if req.action == "chat" and req.image_b64:
+        return settings.max_output_tokens  # step-by-step answers to several questions need room
     return min(settings.max_output_tokens, MAX_OUT.get(req.action, 600))

@@ -22,12 +22,50 @@ function keep(j) {
   store.saveSession(s);
   return s;
 }
-async function signIn(email, password) { const s = keep(await authCall('token?grant_type=password', { email, password })); return { email: s.email }; }
+async function signIn(email, password) {
+  try { const s = keep(await authCall('token?grant_type=password', { email, password })); return { email: s.email }; }
+  catch (e) {
+    if (/not confirmed/i.test(e.message)) { const err = new Error('Confirm your email to continue.'); err.unconfirmed = true; throw err; }
+    throw e;
+  }
+}
 async function signUp(email, password) {
   const j = await authCall('signup', { email, password });
   if (j.access_token) { keep(j); return { email, loggedIn: true }; }
-  return { email, loggedIn: false }; // email confirmation required
+  // Supabase answers "success" for an address that already has an account, but sends no email.
+  if (j.user && Array.isArray(j.user.identities) && j.user.identities.length === 0) {
+    throw new Error('This email already has an account. Sign in instead.');
+  }
+  return { email, loggedIn: false }; // a 6-digit code was emailed
 }
+
+// ---- 6-digit email codes (confirm account, reset password). The user never leaves the app.
+let recoverySession = null; // after a reset code: kept in memory only until the new password is saved
+async function verifyCode(email, code, type) {
+  let j;
+  try { j = await authCall('verify', { type, email, token: code }); }
+  catch (e) {
+    if (/expired|invalid/i.test(e.message)) throw new Error('That code is wrong or has expired. Check it, or send a new one.');
+    throw e;
+  }
+  if (type === 'recovery') { recoverySession = j; return { email, recovery: true }; }
+  return { email: keep(j).email };
+}
+const sendCode = (email, type) => (type === 'recovery' ? authCall('recover', { email }) : authCall('resend', { type, email }));
+async function setNewPassword(password) {
+  if (!recoverySession) throw new Error('That reset expired. Start again with "Forgot password?".');
+  const r = await fetch(`${cfg.supabaseUrl}/auth/v1/user`, {
+    method: 'PUT',
+    headers: { apikey: cfg.supabaseAnonKey, Authorization: `Bearer ${recoverySession.access_token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.msg || j.error_description || j.message || 'Could not save the new password.');
+  const s = keep(recoverySession); // signed in only now, once the password is really changed
+  recoverySession = null;
+  return { email: s.email };
+}
+const cancelRecovery = () => { recoverySession = null; };
 const signOut = () => store.clearSession();
 
 async function token() {
@@ -43,6 +81,15 @@ async function token() {
 const authState = () => ({ requireLogin: !!cfg.requireLogin, loggedIn: !cfg.requireLogin || !!store.loadSession(),
   email: (store.loadSession() || {}).email || '' });
 
+// The server answers {"detail": "text"}, {"detail": {"code", "message"}} or a list of validation errors.
+const messageOf = (j, status) => {
+  const d = j && j.detail;
+  if (typeof d === 'string') return d;
+  if (d && !Array.isArray(d) && typeof d.message === 'string') return d.message;
+  return (Array.isArray(d) && d[0] && d[0].msg) || `Server error (${status})`;
+};
+const isLimit = (j) => !!(j && j.detail && j.detail.code === 'limit'); // a plan limit; 'rate', 'busy', 'abuse' are plain messages
+
 async function headers() {
   const h = { 'Content-Type': 'application/json' };
   const t = await token();
@@ -54,13 +101,14 @@ async function request(method, route, body) {
     const r = await fetch(cfg.apiUrl + route, { method, headers: await headers(), body: body ? JSON.stringify(body) : undefined });
     const j = await r.json().catch(() => ({}));
     if (r.status === 401) return { ok: false, auth: true, error: 'Sign in to continue.' };
-    if (r.status === 429) return { ok: false, limit: j.detail || {}, error: 'Limit reached.' };
-    if (!r.ok) return { ok: false, error: (typeof j.detail === 'string' && j.detail) || `Server error (${r.status})` };
+    if (r.status === 429 && isLimit(j)) return { ok: false, limit: j.detail, error: 'Limit reached.' };
+    if (!r.ok) return { ok: false, error: messageOf(j, r.status) };
     return { ok: true, data: j };
-  } catch { return { ok: false, error: "Can't reach Lysten. Check your connection." }; }
+  } catch { return { ok: false, offline: true, error: "Can't reach Lysten. Check your connection." }; }
 }
 const getJson = (route) => request('GET', route);
 const postJson = (route, body) => request('POST', route, body);
+const patchJson = (route, body) => request('PATCH', route, body);
 
 // Server-sent events over fetch; every event is passed to onEvent as a plain object.
 async function stream(route, body, onEvent, signal) {
@@ -68,10 +116,10 @@ async function stream(route, body, onEvent, signal) {
   try { r = await fetch(cfg.apiUrl + route, { method: 'POST', headers: await headers(), body: JSON.stringify(body), signal }); }
   catch { if (signal && signal.aborted) return; onEvent({ type: 'error', message: "Can't reach Lysten. Check your connection." }); return; }
   if (r.status === 401) { onEvent({ type: 'auth' }); return; }
-  if (r.status === 429) { const j = await r.json().catch(() => ({})); onEvent({ type: 'limit', ...(j.detail || {}) }); return; }
   if (!r.ok) {
     const j = await r.json().catch(() => ({}));
-    onEvent({ type: 'error', message: (typeof j.detail === 'string' && j.detail) || `Server error (${r.status})` });
+    if (r.status === 429 && isLimit(j)) { onEvent({ type: 'limit', ...j.detail }); return; }
+    onEvent({ type: 'error', message: messageOf(j, r.status) });
     return;
   }
   const reader = r.body.getReader();
@@ -92,4 +140,4 @@ async function stream(route, body, onEvent, signal) {
   } catch { if (signal && signal.aborted) return; onEvent({ type: 'error', message: 'The connection dropped. Try again.' }); }
 }
 
-module.exports = { init, signIn, signUp, signOut, authState, getJson, postJson, stream };
+module.exports = { init, signIn, signUp, verifyCode, sendCode, setNewPassword, cancelRecovery, signOut, authState, getJson, postJson, patchJson, stream };

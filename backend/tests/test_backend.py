@@ -98,12 +98,12 @@ def test_ocr_counts_text_and_shot_not_visual():
     assert rem["text_day"]["used"] == 2 and "visual_week" in rem and rem["visual_week"]["used"] == 0
 
 
-def test_student_screenshot_cap_15_and_visual_5():
-    db._mem_profiles[UID] = {"tier": "student", "tier_expires_at": db.datetime.now(db.timezone.utc) + db.timedelta(days=1)}
-    for _ in range(5):
+def test_max_screenshot_cap_20_and_visual_6():
+    db._mem_profiles[UID] = {"tier": "max", "tier_expires_at": db.datetime.now(db.timezone.utc) + db.timedelta(days=1)}
+    for _ in range(6):
         assert act(action="copy_table", source="screen_visual", text="", image_b64=JPEG).status_code == 200
     assert act(action="copy_table", source="screen_visual", text="", image_b64=JPEG).status_code == 429
-    for _ in range(10):  # 10 more screenshots via OCR -> 15 total
+    for _ in range(14):  # 14 more screenshots via OCR -> 20 total
         assert act(source="screen_ocr").status_code == 200
     assert act(source="screen_ocr").status_code == 429
 
@@ -150,12 +150,12 @@ def test_webhook_rejects_bad_signature():
 def test_webhook_grants_plan_once_and_extends(monkeypatch):
     async def verified(ref):
         return {"status": "success", "currency": "KES", "amount": 29900,
-                "metadata": {"user_id": UID, "plan": "student_monthly"}}
+                "metadata": {"user_id": UID, "plan": "max_monthly"}}
 
     monkeypatch.setattr(payments, "verify_transaction", verified)
     assert post_webhook("r1").status_code == 200
     first = client.get("/me").json()
-    assert first["tier"] == "student" and first["limits"]["text"] == 100
+    assert first["tier"] == "max" and first["tier_name"] == "Max" and first["limits"]["text"] == 120
     assert post_webhook("r1").status_code == 200  # retry: no double grant
     assert client.get("/me").json()["expires_at"] == first["expires_at"]
     assert post_webhook("r2").status_code == 200  # a second purchase extends from the old expiry
@@ -214,8 +214,8 @@ def test_dev_routes_stay_off_in_prod_even_if_flag_set(monkeypatch):
 
 def test_dev_set_tier_and_reset_usage(dev):
     assert client.get("/me").json()["dev"] is True
-    r = client.post("/dev/tier", json={"tier": "student", "days": 2}).json()
-    assert r["tier"] == "student" and r["remaining"]["text_day"]["limit"] == 100
+    r = client.post("/dev/tier", json={"tier": "lite", "days": 2}).json()
+    assert r["tier"] == "lite" and r["remaining"]["text_day"]["limit"] == 80
     act()
     assert client.get("/dev/state").json()["remaining"]["text_day"]["used"] == 1
     assert client.post("/dev/reset-usage").json()["remaining"]["text_day"]["used"] == 0
@@ -223,9 +223,9 @@ def test_dev_set_tier_and_reset_usage(dev):
 
 
 def test_dev_simulate_payment_grants_and_extends(dev):
-    first = client.post("/dev/simulate-payment", json={"plan": "student_weekly"}).json()
-    assert first["tier"] == "student"
-    second = client.post("/dev/simulate-payment", json={"plan": "student_weekly"}).json()
+    first = client.post("/dev/simulate-payment", json={"plan": "lite_weekly"}).json()
+    assert first["tier"] == "lite"
+    second = client.post("/dev/simulate-payment", json={"plan": "lite_weekly"}).json()
     assert second["expires_at"] > first["expires_at"]
     assert client.post("/dev/simulate-payment", json={"plan": "nope"}).status_code == 400
 
@@ -424,31 +424,35 @@ def test_profile_read_and_edit():
 
 def test_settings_defaults_patch_and_validation():
     d = client.get("/settings").json()
-    assert d == {"theme": "dark", "language": "English", "text_size": "medium",
-                 "actions_collapsed": True, "hotkey": ""}
+    assert d == {"theme": "system", "language": "English", "text_size": "medium",
+                 "actions_collapsed": True, "hotkey": "", "saved": []}  # nothing saved yet: a client keeps its own choices
     r = client.patch("/settings", json={"theme": "light", "hotkey": "Ctrl+Shift+Space"}).json()
     assert r["theme"] == "light" and r["hotkey"] == "Ctrl+Shift+Space" and r["text_size"] == "medium"
+    assert r["saved"] == ["hotkey", "theme"]  # only what the user actually changed
     r = client.patch("/settings", json={"text_size": "large"}).json()
     assert r["theme"] == "light" and r["text_size"] == "large"  # earlier change kept (partial update)
+    assert r["saved"] == ["hotkey", "text_size", "theme"]
     assert client.get("/settings").json() == r
     assert client.patch("/settings", json={"theme": "neon"}).status_code == 422
     assert client.patch("/settings", json={"hotkey": "Ctrl+<script>"}).status_code == 422
     assert client.get("/settings").json() == r  # rejected edits change nothing
+    for ok in ("CommandOrControl+Shift+;", "Alt+/", "Control+`", "F12", "Ctrl+Shift+["):
+        assert client.patch("/settings", json={"hotkey": ok}).status_code == 200, ok  # keys the app can record
 
 
 def test_settings_do_not_break_plans():
-    db._mem_profiles[UID] = {"tier": "student", "tier_expires_at": db.datetime.now(db.timezone.utc) + db.timedelta(days=1)}
+    db._mem_profiles[UID] = {"tier": "lite", "tier_expires_at": db.datetime.now(db.timezone.utc) + db.timedelta(days=1)}
     client.patch("/settings", json={"theme": "light"})
     client.patch("/profile", json={"display_name": "A"})
-    assert client.get("/profile").json()["tier"] == "student"  # tier survives profile/settings writes
+    assert client.get("/profile").json()["tier"] == "lite"  # tier survives profile/settings writes
 
 
 def test_payment_history_and_delete_flow(monkeypatch):
     assert client.get("/payments/history").json() == {"payments": []}
     import asyncio
-    asyncio.run(db.process_successful_payment("ref_1", UID, "student_weekly", 99))
+    asyncio.run(db.process_successful_payment("ref_1", UID, "lite_weekly", 99))
     h = client.get("/payments/history").json()["payments"]
-    assert len(h) == 1 and h[0]["label"] == "Student, 1 week" and h[0]["amount_kes"] == 99
+    assert len(h) == 1 and h[0]["label"] == "Lite, 1 week" and h[0]["amount_kes"] == 99
     # needs the word DELETE, and an active plan needs an explicit second confirmation
     assert client.post("/account/delete", json={"confirm": "yes"}).status_code == 400
     r = client.post("/account/delete", json={"confirm": "DELETE"})
@@ -522,3 +526,121 @@ def test_prod_refuses_to_start_with_missing_settings():
     finally:
         for k, v in saved.items():
             setattr(settings, k, v)
+
+
+# ---------- model per plan ----------
+
+def _set_tier(tier):
+    db._pcache.clear()  # get_profile caches for a few seconds
+    db._mem_profiles[UID] = {"tier": tier, "tier_expires_at": db.datetime.now(db.timezone.utc) + db.timedelta(days=1)}
+
+
+def test_each_plan_uses_its_text_model(monkeypatch):
+    seen = []
+
+    async def spy(model, messages, max_tokens=None, usage=None):
+        seen.append(model)
+        yield "ok"
+
+    monkeypatch.setattr(main, "stream_chat", spy)
+    for t in ("go", "lite", "max"):
+        monkeypatch.setattr(settings, f"{t}_text_model", "")
+    monkeypatch.setattr(settings, "pro_text_model", "big-model")
+    for tier in ("free", "go", "lite", "max", "pro"):
+        _set_tier(tier)
+        act()
+    assert seen == [settings.text_model] * 4 + ["big-model"]  # only Pro gets the larger model by default
+    _set_tier("pro")
+    seen.clear()
+    act(action="explain_chart", source="screen_visual", text="", image_b64=JPEG)
+    assert seen == [settings.vision_model]  # visual analysis is the same model on every plan
+
+
+def test_cache_never_crosses_plans(monkeypatch):
+    seen = []
+
+    async def spy(model, messages, max_tokens=None, usage=None):
+        seen.append(model)
+        yield f"answer from {model}"
+
+    monkeypatch.setattr(main, "stream_chat", spy)
+    monkeypatch.setattr(settings, "pro_text_model", "big-model")
+    _set_tier("free")
+    act(action="define", text="osmosis")
+    act(action="define", text="osmosis")  # second free request: from cache, no model call
+    assert seen == [settings.text_model]
+    _set_tier("pro")
+    r = act(action="define", text="osmosis")
+    assert seen == [settings.text_model, "big-model"]  # pro did not get the small model's cached answer
+    assert "big-model" in r.text
+
+
+
+# ---------- typed request about a screenshot ----------
+
+def test_typed_question_can_include_the_screenshot(monkeypatch):
+    seen = {}
+
+    async def spy(model, messages, max_tokens=None, usage=None):
+        seen.update(model=model, messages=messages, max=max_tokens)
+        yield "ok"
+
+    monkeypatch.setattr(main, "stream_chat", spy)
+    kv.d.clear(); _set_tier("free")
+    r = act(action="chat", source="screen_ocr", text="", instruction="answers only", image_b64=JPEG)
+    assert r.status_code == 200
+    assert seen["model"] == settings.vision_model  # the model looks at the image itself
+    parts = seen["messages"][-1]["content"]
+    assert any(p["type"] == "image_url" for p in parts) and "answers only" in parts[0]["text"]
+    assert "PDF" in parts[0]["text"]  # told to write the content instead of refusing a file request
+    assert seen["max"] == settings.max_output_tokens
+    # charged as a visual analysis, like the other screenshot actions
+    me = client.get("/me").json()["remaining"]
+    assert me["visual_week"]["used"] == 1
+
+
+def test_screenshot_chat_without_a_question_and_plain_chat_still_work():
+    assert act(action="chat", source="screen_ocr", text="", instruction="", image_b64=JPEG).status_code == 200
+    assert act(action="chat", source="typed", text="", instruction="hi").status_code == 200
+    # a bad image is still refused for chat
+    assert act(action="chat", source="screen_ocr", text="", instruction="x", image_b64="@@").status_code == 400
+    # text actions still reject screenshots
+    assert act(action="explain", image_b64=JPEG).status_code == 400
+
+
+
+# ---------- tier names: Go / Lite / Max / Pro ----------
+
+def test_four_paid_tiers_grow_and_are_named():
+    from app.limits import PLANS, TIERS, TIER_NAMES
+    order = ["free", "go", "lite", "max", "pro"]
+    assert [TIER_NAMES[t] for t in order] == ["Free", "Go", "Lite", "Max", "Pro"]
+    for key in ("text", "tokens_day"):
+        vals = [TIERS[t][key] for t in order]
+        assert vals == sorted(vals) and len(set(vals)) == 5, key  # each step up gives more
+    assert {k: (v["tier"], v["kes"], v["days"]) for k, v in PLANS.items()} == {
+        "go_daily": ("go", 20, 1), "lite_weekly": ("lite", 99, 7), "max_monthly": ("max", 299, 30), "pro_monthly": ("pro", 799, 30)}
+    body = client.get("/plans").json()
+    assert [p["name"] for p in body["plans"]] == ["Go", "Lite", "Max", "Pro"]
+    assert body["tier_names"]["max"] == "Max"
+
+
+def test_names_before_the_rename_still_work(monkeypatch):
+    # a member saved as "student" before the rename keeps a paid plan (as Lite) instead of dropping to free
+    db._mem_profiles[UID] = {"tier": "student", "tier_expires_at": db.datetime.now(db.timezone.utc) + db.timedelta(days=1)}
+    db._pcache.clear()
+    me = client.get("/me").json()
+    assert me["tier"] == "lite" and me["tier_name"] == "Lite"
+    # a payment started under the old plan id is still verified and granted under the new one
+    db._mem_profiles.pop(UID, None); db._pcache.clear()
+
+    async def verified(ref):
+        return {"status": "success", "currency": "KES", "amount": 9900,
+                "metadata": {"user_id": UID, "plan": "student_weekly"}}
+
+    monkeypatch.setattr(payments, "verify_transaction", verified)
+    assert post_webhook("old1").status_code == 200
+    assert client.get("/me").json()["tier"] == "lite"
+    assert client.get("/payments/history").json()["payments"][0]["label"] == "Lite, 1 week"
+    # the old plan id is no longer offered for NEW checkouts
+    assert client.post("/payments/checkout", json={"plan": "student_weekly"}).status_code == 400

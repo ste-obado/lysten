@@ -12,15 +12,15 @@ from pydantic import BaseModel, Field, field_validator
 from . import auth, guard
 from .auth import current_user
 from .db import delete_account, get_profile, list_payments, update_profile_fields
-from .limits import PLANS
+from .limits import PLANS, TIER_NAMES, resolve_plan
 
 router = APIRouter()
 
-HOTKEY_RE = re.compile(r"^[A-Za-z0-9+\-_ ]{0,40}$")  # Electron accelerators such as "Ctrl+Shift+Space"
+HOTKEY_RE = re.compile(r"^[A-Za-z0-9+\-_ ,.;/\\`'\[\]=]{0,40}$")  # Electron accelerators such as "Ctrl+Shift+Space"
 
 
 class SettingsModel(BaseModel):
-    theme: Literal["dark", "light", "system"] = "dark"
+    theme: Literal["dark", "light", "system"] = "system"
     language: str = Field("English", min_length=1, max_length=30)  # default target for Translate
     text_size: Literal["small", "medium", "large"] = "medium"
     actions_collapsed: bool = True  # chat card: actions row collapsed by default
@@ -78,6 +78,12 @@ def _settings_of(profile: dict) -> dict:
         return SettingsModel().model_dump()
 
 
+def _saved_keys(profile: dict) -> list[str]:
+    """Which settings the user has really saved. Lets a client keep its own device choices for the rest."""
+    stored = profile.get("settings") or {}
+    return sorted(k for k in SettingsModel.model_fields if k in stored)
+
+
 def _profile_view(user: dict, p: dict) -> dict:
     return {
         "id": user["id"],
@@ -85,6 +91,7 @@ def _profile_view(user: dict, p: dict) -> dict:
         "email_verified": user.get("email_verified"),
         "display_name": p.get("display_name"),
         "tier": p["tier"],
+        "tier_name": TIER_NAMES[p["tier"]],
         "expires_at": p["expires_at"].isoformat() if p["expires_at"] else None,
     }
 
@@ -106,7 +113,8 @@ async def edit_profile(req: ProfilePatch, request: Request, user: dict = Depends
 @router.get("/settings")
 async def read_settings(request: Request, user: dict = Depends(current_user)):
     await guard.rate_limit(request, user["id"])
-    return _settings_of(await get_profile(user["id"]))
+    p = await get_profile(user["id"])
+    return {**_settings_of(p), "saved": _saved_keys(p)}
 
 
 @router.patch("/settings")
@@ -118,8 +126,9 @@ async def edit_settings(req: SettingsPatch, request: Request, user: dict = Depen
         merged = SettingsModel(**current).model_dump()  # validates the combined result
     except Exception as e:
         raise HTTPException(422, f"Invalid settings: {e}")
-    await update_profile_fields(user["id"], {"settings": merged})
-    return merged
+    stored = {**((await get_profile(user["id"])).get("settings") or {}), **req.model_dump(exclude_none=True)}
+    await update_profile_fields(user["id"], {"settings": {k: merged[k] for k in stored if k in merged}})
+    return {**merged, "saved": sorted(k for k in stored if k in merged)}
 
 
 @router.get("/payments/history")
@@ -127,7 +136,7 @@ async def payment_history(request: Request, user: dict = Depends(current_user)):
     await guard.rate_limit(request, user["id"])
     rows = await list_payments(user["id"])
     return {"payments": [
-        {**r, "label": PLANS.get(r["plan"], {}).get("label", r["plan"])} for r in rows
+        {**r, "label": PLANS.get(resolve_plan(r["plan"]), {}).get("label", r["plan"])} for r in rows
     ]}
 
 

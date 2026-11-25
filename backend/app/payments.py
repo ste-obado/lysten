@@ -11,7 +11,7 @@ from .config import settings
 #from .db import apply_plan, record_payment
 from .db import process_successful_payment
 from .http import client
-from .limits import PLANS
+from .limits import PLANS, resolve_plan
 
 log = logging.getLogger("lysten.payments")
 PAYSTACK = "https://api.paystack.co"
@@ -64,7 +64,7 @@ async def handle_success(reference: str) -> str:
     if d.get("status") != "success":
         return "not_success"
     meta = d.get("metadata") or {}
-    plan_id, uid = meta.get("plan"), meta.get("user_id")
+    plan_id, uid = resolve_plan(meta.get("plan")), meta.get("user_id")
     plan = PLANS.get(plan_id)
     if not plan or not uid:
         log.error("payment %s has bad metadata", reference)

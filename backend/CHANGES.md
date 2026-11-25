@@ -52,3 +52,44 @@ The two `alter table ... add column` lines at the top of the profiles section in
 - Production now refuses to start unless Groq, Supabase, Paystack keys are set and the Paystack callback is https.
 - `/ready` checks Redis. `/docs` and `/openapi.json` are off in production.
 - Fix: the per-request `usage` log lines were being dropped by Python's default logging level. They now print.
+
+# Round 4: model per plan
+
+- `PRO_TEXT_MODEL` (default `openai/gpt-oss-120b`) and optional `STUDENT_TEXT_MODEL` (empty = same as free). Free and Student use `TEXT_MODEL`.
+- Visual analysis (`VISION_MODEL`) is the same on every plan.
+- The short-answer cache key now includes the model, so one plan never receives another plan's cached answer.
+- To keep paid plans on the small model, set `PRO_TEXT_MODEL=` (empty).
+
+# Round 5: contract fixes with the desktop app, and screenshot questions
+
+- `GET /settings` now also returns `saved`: the keys the user really saved. The desktop only adopts those, so a new account no longer overwrites the device's own choices with defaults.
+- Default `theme` is now `system` (matches the desktop). Hotkey check accepts the punctuation keys the app can record (; / [ ] etc.).
+- `POST /v1/act` with `action: "chat"` can now include a screenshot (`image_b64`): the vision model looks at the image and answers the typed request. It is charged like other screenshot actions (shot + visual analysis).
+- The chat prompt tells the model it cannot create files: for "give me a PDF" it writes the content and the app saves the file.
+
+# Round 6: plan names Go / Lite / Max / Pro
+
+Each paid plan is now its own tier with its own limits. Prices and lengths are unchanged.
+
+| Plan | Price | Length | Text/day | Screenshots/day | Visual analyses/day | Token budget/day | Text model |
+|---|---|---|---|---|---|---|---|
+| Free | - | - | 30 | no cap | 3 per WEEK | 60k | small |
+| Go | KSh 20 | 1 day | 60 | 8 | 3 | 120k | small |
+| Lite | KSh 99 | 7 days | 80 | 12 | 4 | 180k | small |
+| Max | KSh 299 | 30 days | 120 | 20 | 6 | 300k | small |
+| Pro | KSh 799 | 30 days | 200 | no cap | 20 | 500k | large (gpt-oss-120b) |
+
+Worst case if a member uses every limit every single day (my token estimates, about KSh 130 per dollar, before Paystack fees):
+Go about KSh 3 of 20, Lite about KSh 25 of 99, Max about KSh 160 of 299, Pro about KSh 530 to 710 of 799.
+Real use is far lower. Check the `usage` log lines after a few weeks and adjust the table (`app/limits.py`).
+
+## What changed
+- Plan ids: `go_daily`, `lite_weekly`, `max_monthly`, `pro_monthly`. Old ids (`student_*`) still verify for payments already in flight, and old history rows show the new labels.
+- A member saved as `student` before the rename is treated as Lite, never dropped to Free.
+- `/plans` returns each plan's `name` and a `tier_names` map; `/me` and `/profile` return `tier_name`.
+- Model per plan: `GO_`, `LITE_`, `MAX_`, `PRO_TEXT_MODEL` (empty = `TEXT_MODEL`). `STUDENT_TEXT_MODEL` is gone.
+- `schema.sql` now contains the `process_successful_payment` function (it was only in your Supabase project before).
+
+## Run in Supabase BEFORE deploying this version
+`migrations/002_tier_names.sql` (once). Tested on a real Postgres: Students moved by last plan, history renamed,
+payments grant once, extend the same plan, restart on a plan change, old plan names still accepted, unknown plans refused.

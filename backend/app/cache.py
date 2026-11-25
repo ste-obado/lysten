@@ -11,14 +11,15 @@ MAX_CHARS = 50
 TTL = 7 * 86400
 
 
-def cache_key(req) -> str | None:
+def cache_key(req, model: str) -> str | None:
+    """The model is part of the key: an answer from one plan's model is never served for another's."""
     spec = ACTIONS.get(req.action, {})
     text = " ".join(req.text.split()).lower()
     if not spec.get("cache") or req.source != "selection":
         return None
     if req.instruction or req.history or not text or len(text) > MAX_CHARS:
         return None
-    raw = f"{req.action}|{req.language.lower()}|{text}"
+    raw = f"{model}|{req.action}|{req.language.lower()}|{text}"
     return "c:" + hashlib.sha256(raw.encode()).hexdigest()
 
 

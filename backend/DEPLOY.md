@@ -8,7 +8,9 @@ Supabase; Redis holds only usage counters and the answer cache, so losing it is 
 ## 1. Before the server
 - A small Ubuntu VPS (1-2 GB RAM is enough to start) and a domain you control.
 - DNS: an **A record** `api.yourdomain.com` -> the server's IP. Wait until it resolves.
-- Supabase: run `schema.sql` (including your `process_successful_payment` function) in the SQL editor.
+- Supabase, new project: run `schema.sql` in the SQL editor (it now includes the payment function).
+- Supabase, existing project (plans were still called Student): run `migrations/002_tier_names.sql` ONCE, BEFORE you deploy this version.
+  It renames old plans in the history, moves Student members to Go/Lite/Max by the plan they last paid for, and replaces the payment function.
 
 ## 2. Server setup (once)
 ```bash

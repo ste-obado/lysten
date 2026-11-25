@@ -9,6 +9,44 @@ export const LANGS = ['English', 'Kiswahili', 'French', 'Spanish', 'German', 'Ar
 
 export const LABEL = Object.fromEntries([...PRIMARY, ...WRITE, ...WORK, ...SCREEN, ...SCREEN_MORE]);
 
+// ---- how a typed message is sent
+export const PASTE_LIMIT = 400; // longer than this is pasted material, not a question (the server allows 500 for a question)
+export const TEXT_MAX = 6000; // the most text the server will work on
+const PASTE_PROMPT = 'The message below was pasted by the user. If it contains a request or questions, do that. Otherwise explain it.';
+const VISUAL_WORDS = /\b(chart|graph|diagram|image|picture|photo|figure|table|screenshot|handwrit\w*|colou?r|circle[ds]?|arrow|drawn|drawing|shown|map)\b/i;
+const clipLabel = (s) => { const t = oneLine(s); return t.length > 120 ? `${t.slice(0, 117)}...` : t; };
+
+// OCR is free but can misread: low confidence, or hardly any text found.
+export const ocrIsWeak = (c) => (c.confidence > 0 && c.confidence < 70) || c.text.trim().length < 15;
+
+// Typed message plus what is on the card -> what to send.
+//   pasted:  long text typed or pasted into the box. It becomes the text to work on (nothing else is mixed in).
+//   visual:  a screenshot question goes to the vision model with the image when OCR is weak or the question is about
+//            the picture itself (chart, table, colours...). Otherwise the free OCR text is enough.
+export function planChat(c, q) {
+  const question = q.trim();
+  if (question.length > PASTE_LIMIT) {
+    return { pasted: true, visual: false, text: question.slice(0, TEXT_MAX), instruction: PASTE_PROMPT,
+      label: clipLabel(question), cut: question.length > TEXT_MAX };
+  }
+  const visual = c.source === 'screen' && (ocrIsWeak(c) || VISUAL_WORDS.test(question));
+  return { pasted: false, visual, text: c.text, instruction: question, label: question, cut: false };
+}
+
+// "give me a pdf" / "save it as a Word document": the model writes the content and the app saves the file.
+// Questions ("what is a PDF?", "how do I make a PDF?") are not file requests.
+const QUESTION_START = /^\s*(how|what|why|which|where|when|who)\b/i;
+const FILE_VERB = /\b(give|get|make|create|save|export|turn|put|convert|produce|generate|download|send|write|prepare)\b/i;
+const FILE_PREP = /\b(as|in|into|to)\s+(a\s+|an\s+)?(pdf|docx?|word)\b/i;
+export function fileRequest(q = '') {
+  if (QUESTION_START.test(q)) return null;
+  const pdf = /\bpdf\b/i.test(q);
+  const docx = /\b(docx?|(ms|microsoft)\s*word|word\s+(doc|docs|document|file))\b/i.test(q);
+  if (!pdf && !docx) return null;
+  if (!FILE_VERB.test(q) && !FILE_PREP.test(q)) return null;
+  return pdf ? 'pdf' : 'docx';
+}
+
 export const REMAIN_LABEL = {
   text_day: 'text actions left today',
   shots_day: 'screenshots left today',

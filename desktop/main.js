@@ -13,11 +13,14 @@ if (!app.requestSingleInstanceLock()) app.quit();
 
 const DEFAULTS = {
   apiUrl: 'http://127.0.0.1:8000', supabaseUrl: '', supabaseAnonKey: '', requireLogin: true,
-  hotkeyText: '', hotkeyScreen: '',
+  hotkeyText: 'CommandOrControl+Shift+Space', hotkeyScreen: 'CommandOrControl+Shift+S',
   ocrLangs: 'eng', copyDelayMs: 160, devMode: false,
 };
 let cfg = DEFAULTS;
 try { cfg = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8')) }; } catch {}
+// Empty values in an older config should not silently disable the fallback shortcuts.
+cfg.hotkeyText = cfg.hotkeyText || DEFAULTS.hotkeyText;
+cfg.hotkeyScreen = cfg.hotkeyScreen || DEFAULTS.hotkeyScreen;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MAX_TEXT = 6000;
@@ -35,10 +38,10 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
   win.setMenuBarVisibility(false);
-  // The React card (card/dist, built with `npm run card`). Falls back to the old popup if it has not been built.
+  // The React card (card/dist, built with `npm run card`).
   const cardPage = path.join(__dirname, 'card', 'dist', 'index.html');
   if (fs.existsSync(cardPage)) win.loadFile(cardPage);
-  else win.loadFile(path.join(__dirname, 'renderer', 'index.html'), { query: { mode: 'popup' } });
+  else dialog.showErrorBox('Lysten', 'The chat card has not been built yet. Run "npm run card" once, then start Lysten again.');
   win.on('blur', () => { if (!pinned && !suspendHide && !overlay) win.hide(); });
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -55,11 +58,12 @@ ipcMain.handle('open:external', async (_e, value) => {
   } catch { return false; }
 });
 
+const POPUP_MAX_H = 540; // keep in step with `body { max-height }` in card/src/card.css
 ipcMain.handle('resize', (_e, h) => {
   if (!win || win.isDestroyed()) return;
-  const height = Math.max(120, Math.min(520, Math.round(h)));
   const b = win.getContentBounds();
   const wa = screen.getDisplayMatching(b).workArea;
+  const height = Math.max(120, Math.min(POPUP_MAX_H, wa.height - 16, Math.round(h)));
   let y = b.y;
   if (y + height > wa.y + wa.height) y = Math.max(wa.y, wa.y + wa.height - height - 8);
   win.setResizable(true); // Linux ignores programmatic resizing while resizable is false
@@ -71,9 +75,10 @@ ipcMain.handle('resize', (_e, h) => {
 function openPanel(tab) {
   if (!panelWin || panelWin.isDestroyed()) {
     panelWin = new BrowserWindow({
-      width: 980, height: 720, minWidth: 760, minHeight: 560, title: 'Lysten', autoHideMenuBar: true,
+      width: 860, height: 600, minWidth: 720, minHeight: 500,
+      title: 'Lysten', autoHideMenuBar: true,
       icon: path.join(__dirname, 'assets', 'icon.png'),
-      backgroundColor: nativeTheme.shouldUseDarkColors ? '#14161a' : '#f4f5f6',
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#111318' : '#f6f7f9',
       webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
     });
     panelWin.setMenuBarVisibility(false);
@@ -81,7 +86,7 @@ function openPanel(tab) {
     panelWin.webContents.on('will-navigate', (e) => e.preventDefault());
     panelWin.on('closed', () => { panelWin = null; });
     panelWin.webContents.once('did-finish-load', () => panelWin && panelWin.webContents.send('panel:tab', tab));
-    panelWin.loadFile(path.join(__dirname, 'renderer', 'index.html'), { query: { mode: 'panel' } });
+    panelWin.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   } else {
     if (panelWin.isMinimized()) panelWin.restore();
     panelWin.show(); panelWin.focus();
@@ -89,7 +94,7 @@ function openPanel(tab) {
   }
   if (win && win.isVisible()) win.hide();
 }
-ipcMain.handle('panel:open', (_e, tab) => { openPanel(['history', 'mine', 'plan', 'dev'].includes(tab) ? tab : 'history'); });
+ipcMain.handle('panel:open', (_e, tab) => { openPanel(['history', 'mine', 'plan', 'profile', 'dev'].includes(tab) ? tab : 'history'); });
 ipcMain.handle('screen:capture', async () => { await onScreenHotkey(); return true; });
 
 function placeNearCursor() {
@@ -137,10 +142,11 @@ async function captureSelection() {
 }
 
 async function onTextHotkey() {
-  if (win.isVisible()) { win.hide(); return; }
   const text = (await captureSelection()).trim();
   lastShot = null;
-  present({ text, source: text ? 'selection' : 'typed', copyFailed: !text, manual: !keys.canAutomate() });
+  // The card opens straight away with the selection loaded; the actions are one click away inside it.
+  present(text ? { text, source: 'selection', copyFailed: false }
+    : { text: '', source: 'typed', copyFailed: true, manual: !keys.canAutomate() });
 }
 
 // ---------- screenshot: drag a region, read it locally with OCR ----------
@@ -247,10 +253,85 @@ ipcMain.handle('dev', (_e, req) => {
   return req.method === 'GET' ? api.getJson(req.route) : api.postJson(req.route, req.body || {});
 });
 
+// Profile: the server is the source of truth. The name is also cached locally so the card can greet you instantly.
+const ROUTES = { profile: '/profile', settings: '/settings', payments: '/payments/history' };
+const nameFrom = (d) => String((d && (d.display_name || d.name || d.full_name)) || '').trim().slice(0, 60);
+async function refreshProfile() {
+  const r = await api.getJson(ROUTES.profile);
+  if (r.ok) { const name = nameFrom(r.data); if (name !== store.settingsGet().displayName) store.settingsSet({ displayName: name }); }
+  return r;
+}
+ipcMain.handle('profile:get', () => refreshProfile());
+ipcMain.handle('profile:save', async (_e, p) => {
+  const name = String((p && p.display_name) || '').trim().slice(0, 60); // empty clears the name
+  const r = await api.patchJson(ROUTES.profile, { display_name: name });
+  if (r.ok) store.settingsSet({ displayName: r.data && 'display_name' in r.data ? nameFrom(r.data) : name });
+  return r;
+});
+ipcMain.handle('payments:history', async () => {
+  const r = await api.getJson(ROUTES.payments);
+  if (!r.ok) return r;
+  const list = Array.isArray(r.data) ? r.data : (r.data.payments || r.data.items || []);
+  return { ok: true, data: list };
+});
+
+// Settings: the device keeps a local copy (so the card is instant and works offline); the server keeps the account copy.
+const TO_SERVER = { theme: 'theme', lang: 'language', textSize: 'text_size', actionsCollapsed: 'actions_collapsed', hotkey: 'hotkey' };
+// The card uses sm/md/lg; the server stores small/medium/large.
+const SIZE_OUT = { sm: 'small', md: 'medium', lg: 'large' };
+const SIZE_IN = { small: 'sm', medium: 'md', large: 'lg' };
+let textHotkey = '';
+function setTextHotkey(accel) {
+  const next = accel || cfg.hotkeyText;
+  if (!next || next === textHotkey) return true;
+  let ok = false;
+  try { ok = globalShortcut.register(next, onTextHotkey); } catch { ok = false; }
+  if (!ok) return false;
+  if (textHotkey) globalShortcut.unregister(textHotkey);
+  textHotkey = next;
+  return true;
+}
+async function pullSettings() {
+  if (!api.authState().loggedIn) return;
+  const r = await api.getJson(ROUTES.settings);
+  if (!r.ok) return r;
+  const patch = {};
+  // Only take what the account really saved, so a new account does not overwrite this device's own choices with defaults.
+  const saved = Array.isArray(r.data.saved) ? r.data.saved : null;
+  for (const [local, remote] of Object.entries(TO_SERVER)) {
+    if (saved && !saved.includes(remote)) continue;
+    let v = r.data[remote];
+    if (local === 'textSize') v = SIZE_IN[v];
+    if (v !== undefined && v !== null) patch[local] = v;
+  }
+  if (patch.hotkey && !setTextHotkey(patch.hotkey)) delete patch.hotkey; // keep the working shortcut if this one is taken
+  const next = store.settingsSet(patch); applySettings(next); refreshTray();
+  return r;
+}
+ipcMain.handle('settings:pull', async () => { await pullSettings(); return store.settingsGet(); });
+
 ipcMain.handle('auth:state', () => api.authState());
-ipcMain.handle('auth:signin', async (_e, { email, password }) => { try { return { ok: true, ...(await api.signIn(email, password)) }; } catch (e) { return { ok: false, error: e.message }; } });
+ipcMain.handle('auth:signin', async (_e, { email, password }) => { try { const r = { ok: true, ...(await api.signIn(email, password)) }; refreshProfile(); pullSettings(); return r; } catch (e) { return { ok: false, error: e.message, unconfirmed: !!e.unconfirmed }; } });
 ipcMain.handle('auth:signup', async (_e, { email, password }) => { try { return { ok: true, ...(await api.signUp(email, password)) }; } catch (e) { return { ok: false, error: e.message }; } });
-ipcMain.handle('auth:signout', () => { api.signOut(); return true; });
+const CODE_TYPES = ['signup', 'recovery'];
+ipcMain.handle('auth:verify', async (_e, { email, code, type }) => {
+  if (!CODE_TYPES.includes(type)) return { ok: false, error: 'Unknown request.' };
+  try {
+    const r = { ok: true, ...(await api.verifyCode(email, String(code || '').replace(/\D/g, ''), type)) };
+    if (!r.recovery) { refreshProfile(); pullSettings(); }
+    return r;
+  } catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('auth:sendcode', async (_e, { email, type }) => {
+  if (!CODE_TYPES.includes(type)) return { ok: false, error: 'Unknown request.' };
+  try { await api.sendCode(email, type); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('auth:newpassword', async (_e, { password }) => {
+  try { const r = { ok: true, ...(await api.setNewPassword(password)) }; refreshProfile(); pullSettings(); return r; }
+  catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('auth:cancelrecovery', () => { api.cancelRecovery(); return true; });
+ipcMain.handle('auth:signout', () => { api.signOut(); store.settingsSet({ displayName: '' }); return true; });
 ipcMain.handle('me', () => api.getJson('/me'));
 ipcMain.handle('plans', () => api.getJson('/plans'));
 ipcMain.handle('checkout', async (_e, plan) => {
@@ -330,7 +411,21 @@ function applySettings(s) {
   app.setLoginItemSettings({ openAtLogin: !!s.autostart });
 }
 ipcMain.handle('settings:get', () => store.settingsGet());
-ipcMain.handle('settings:set', (_e, patch) => { const s = store.settingsSet(patch); applySettings(s); refreshTray(); return s; });
+ipcMain.handle('settings:set', async (_e, patch) => {
+  if (patch.hotkey !== undefined && !setTextHotkey(patch.hotkey)) return { ...store.settingsGet(), error: 'That shortcut is not available. Try another combination.' };
+  const remote = {};
+  for (const [local, name] of Object.entries(TO_SERVER)) {
+    if (patch[local] === undefined) continue;
+    const v = local === 'textSize' ? SIZE_OUT[patch[local]] : patch[local];
+    if (v !== undefined) remote[name] = v;
+  }
+  if (Object.keys(remote).length && api.authState().loggedIn) {
+    const r = await api.patchJson(ROUTES.settings, remote);
+    // The server refused it (and changed nothing): do the same here. If we are just offline, keep it on this device.
+    if (!r.ok && !r.offline && !r.auth) { if (patch.hotkey !== undefined) setTextHotkey(store.settingsGet().hotkey); return { ...store.settingsGet(), error: r.error }; }
+  }
+  const s = store.settingsSet(patch); applySettings(s); refreshTray(); return s;
+});
 
 ipcMain.handle('revision', async (_e, kind) => {
   const items = store.histList().filter((h) => h.input && h.output).slice(0, 10)
@@ -368,12 +463,13 @@ app.whenReady().then(() => {
   nativeTheme.on('updated', refreshTray);
   refreshTray();
 
-  // Global shortcuts are optional fallbacks. No shortcuts are registered by default.
+  // Global shortcuts are rollback/fallback controls; users can change them in config.json.
   const shortcutErrors = [];
-  if (cfg.hotkeyText) { const ok = globalShortcut.register(cfg.hotkeyText, onTextHotkey); if (!ok) shortcutErrors.push(cfg.hotkeyText); }
+  { const mine = store.settingsGet().hotkey; if (!setTextHotkey(mine) && !(mine && setTextHotkey(cfg.hotkeyText))) shortcutErrors.push(mine || cfg.hotkeyText); }
   if (cfg.hotkeyScreen) { const ok = globalShortcut.register(cfg.hotkeyScreen, onScreenHotkey); if (!ok) shortcutErrors.push(cfg.hotkeyScreen); }
   if (shortcutErrors.length) dialog.showErrorBox('Lysten', `These optional shortcuts could not be registered: ${shortcutErrors.join(', ')}. You can still use the visible controls.`);
 
+  if (api.authState().loggedIn) { refreshProfile(); pullSettings(); }
   keys.warm();        // start the keystroke helper now so the first hotkey is instant
   ocr.warm(cfg.ocrLangs);
 });

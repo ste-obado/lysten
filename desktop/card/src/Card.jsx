@@ -65,7 +65,7 @@ function Header({ pinned, onPin, onClose, onCapture }) {
   return (
     <header className="bar">
       <div className="brand">
-        <img className="mark" src="../../assets/logo.png" alt="Lysten logo" />
+        <img className="mark" src="../../assets/mark.png" alt="" />
         <span className="word">Lysten</span>
       </div>
       <div className="tools">
@@ -246,12 +246,18 @@ function Composer({ s }) {
   const input = useRef(null);
   useEffect(() => { input.current?.focus(); }, [s.focusTick, s.busy]);
   const send = () => { const v = q.trim(); if (!v || s.busy) return; setQ(''); s.ask(v); };
+  useEffect(() => { // grow with the text (up to about 6 lines), shrink back after sending
+    const el = input.current; if (!el) return;
+    el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, 110)}px`;
+  }, [q]);
   const onKey = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } };
-  const placeholder = s.thread.length ? 'Ask a follow-up' : s.ctx.text ? 'Ask about this' : 'Ask anything';
+  const shot = s.ctx.source === 'screen';
+  const placeholder = s.thread.length ? (shot ? 'Ask a follow-up about the screenshot' : 'Ask a follow-up')
+    : shot ? 'Ask about the screenshot' : s.ctx.text ? 'Ask about this' : 'Ask anything';
   return (
     <div className="composer">
-      <input ref={input} type="text" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey}
-        placeholder={placeholder} aria-label="Your question" autoComplete="off" />
+      <textarea ref={input} rows={1} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey}
+        placeholder={placeholder} aria-label="Your question" autoComplete="off" spellCheck="true" />
       {s.busy
         ? <button className="send" onClick={s.stop} aria-label="Stop" title="Stop"><StopIcon /></button>
         : <button className="send" onClick={send} disabled={!q.trim()} aria-label="Send" title="Send (Enter)"><SendIcon /></button>}
@@ -308,9 +314,8 @@ export default function Card() {
           {canAct && <ActionsFold s={s} />}
           {!s.thread.length && (
             <section className="welcome">
-              <img className="welcome-mark" src="../../assets/logo.png" alt="Lysten" />
-              <div className="welcome-title">What can I help with?</div>
-              <div className="welcome-sub">Ask about your selection, screen, or anything on your mind.</div>
+              <div className="welcome-title">{s.name ? `Hello ${s.name}, what's on today?` : "Hello, what's on today?"}</div>
+              <div className="welcome-sub">Ask anything, or highlight text and press the shortcut.</div>
               <div className="suggestions">
                 <button onClick={() => s.ask('Explain this in simple terms')}>Explain simply</button>
                 <button onClick={() => s.ask('Summarize the key points')}>Summarize</button>

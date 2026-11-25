@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from .config import settings
 from .http import client
-from .limits import PLANS, TIERS
+from .limits import LEGACY_TIERS, PLANS, TIERS
 
 _mem_profiles: dict = {}
 _mem_payments: set = set()
@@ -36,6 +36,7 @@ def _effective(row: dict) -> dict:
     if isinstance(exp, str):
         exp = datetime.fromisoformat(exp.replace("Z", "+00:00"))
     tier = row.get("tier") or "free"
+    tier = LEGACY_TIERS.get(tier, tier)  # a row saved before the rename still gets its plan
     if tier not in TIERS:
         tier = "free"
     if tier != "free" and (exp is None or exp <= datetime.now(timezone.utc)):

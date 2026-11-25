@@ -16,7 +16,7 @@ from .actions import ACTIONS, build_messages, max_tokens_for
 from .auth import current_user, verified_user
 from .config import settings
 from .db import get_profile
-from .limits import (PLANS, TIERS, CapacityError, LimitError, consume, refund, remaining,
+from .limits import (PLANS, TIER_NAMES, TIERS, CapacityError, LimitError, consume, refund, remaining,
                      reserve_tokens, settle_tokens, tokens_left)
 from .llm import complete, estimate_tokens, stream_chat
 from .store import kv
@@ -110,11 +110,13 @@ def validate(req: ActReq) -> dict:
         req.history.pop(0)
     if len(req.text) + len(req.instruction) > settings.max_input_chars:
         raise HTTPException(413, "That is too much text at once. Select a shorter part.")
-    if kind == "image":
+    if kind == "image" or (kind == "chat" and req.image_b64):
         if not req.image_b64:
             raise HTTPException(400, "This action needs a screenshot.")
         req.image_b64 = guard.check_image(req.image_b64, req.mime)
         req.source = "screen_visual"
+        if kind == "chat" and not req.instruction.strip():
+            req.instruction = "Explain this."
     else:
         if req.image_b64 or req.source == "screen_visual":
             raise HTTPException(400, "This action works on text.")
@@ -147,7 +149,7 @@ async def ready():
 
 @app.get("/plans")
 async def plans():
-    return {"plans": [{"id": k, **v} for k, v in PLANS.items()], "tiers": TIERS}
+    return {"plans": [{"id": k, **v, "name": TIER_NAMES[v["tier"]]} for k, v in PLANS.items()], "tiers": TIERS, "tier_names": TIER_NAMES}
 
 
 @app.get("/me")
@@ -158,6 +160,7 @@ async def me(user: dict = Depends(current_user)):
         "email": user["email"],
         "display_name": p.get("display_name"),
         "tier": p["tier"],
+        "tier_name": TIER_NAMES[p["tier"]],
         "dev": dev_enabled(),
         "expires_at": p["expires_at"].isoformat() if p["expires_at"] else None,
         "limits": TIERS[p["tier"]],
@@ -200,8 +203,10 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
     tier = (await get_profile(uid))["tier"]
     await guard.watch_accounts(request, uid, tier)
 
+    model, messages = build_messages(req, tier)
+
     # Cached answers are free and instant.
-    ckey = cache.cache_key(req)
+    ckey = cache.cache_key(req, model)
     if ckey:
         hit = await cache.get(ckey)
         if hit:
@@ -213,7 +218,6 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
                 yield sse(done)
             return StreamingResponse(cached(), media_type="text/event-stream", headers=SSE)
 
-    model, messages = build_messages(req)
     max_out = max_tokens_for(req)
     tin = estimate_tokens(messages)
 
@@ -322,7 +326,7 @@ async def revision_pack(req: RevisionReq, request: Request, user: dict = Depends
         return limit_response(e, tier) if isinstance(e, LimitError) else capacity_response()
     usage: dict = {}
     try:
-        raw = await complete(settings.text_model, messages, REVISION_MAX_OUT, usage)
+        raw = await complete(settings.text_model_for(tier), messages, REVISION_MAX_OUT, usage)
         start, end = raw.find("["), raw.rfind("]")
         cards = json.loads(raw[start:end + 1])
         if not isinstance(cards, list) or not cards:

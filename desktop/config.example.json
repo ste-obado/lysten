@@ -4,8 +4,8 @@
   "supabaseAnonKey": "YOUR-ANON-KEY",
   "requireLogin": true,
   "devMode": false,
-  "hotkeyText": "",
-  "hotkeyScreen": "",
+  "hotkeyText": "CommandOrControl+Shift+Space",
+  "hotkeyScreen": "CommandOrControl+Shift+S",
   "ocrLangs": "eng",
   "copyDelayMs": 160
 }

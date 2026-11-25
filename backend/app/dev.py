@@ -37,7 +37,7 @@ async def _state(uid: str) -> dict:
 
 
 class TierReq(BaseModel):
-    tier: Literal["free", "student", "pro"]
+    tier: Literal["free", "go", "lite", "max", "pro"]
     days: int = Field(1, ge=1, le=90)
 
 

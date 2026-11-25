@@ -18,16 +18,29 @@ EAT = timezone(timedelta(hours=3))
 # huge requests costing more than many small ones, which an action count alone cannot.
 TIERS = {
     "free": {"text": 30, "shots": None, "visual_day": None, "visual_week": 3, "tokens_day": 60_000},
-    "student": {"text": 100, "shots": 15, "visual_day": 5, "visual_week": None, "tokens_day": 250_000},
+    "go": {"text": 60, "shots": 8, "visual_day": 3, "visual_week": None, "tokens_day": 120_000},
+    "lite": {"text": 80, "shots": 12, "visual_day": 4, "visual_week": None, "tokens_day": 180_000},
+    "max": {"text": 120, "shots": 20, "visual_day": 6, "visual_week": None, "tokens_day": 300_000},
     "pro": {"text": 200, "shots": None, "visual_day": 20, "visual_week": None, "tokens_day": 500_000},
 }
+TIER_NAMES = {"free": "Free", "go": "Go", "lite": "Lite", "max": "Max", "pro": "Pro"}
+# Tier names used before the rename. Read-only: they keep old rows and in-flight payments working.
+LEGACY_TIERS = {"student": "lite"}
 
 PLANS = {
-    "student_daily": {"tier": "student", "kes": 20, "days": 1, "label": "Student, 1 day"},
-    "student_weekly": {"tier": "student", "kes": 99, "days": 7, "label": "Student, 1 week"},
-    "student_monthly": {"tier": "student", "kes": 299, "days": 30, "label": "Student, 1 month"},
+    "go_daily": {"tier": "go", "kes": 20, "days": 1, "label": "Go, 1 day"},
+    "lite_weekly": {"tier": "lite", "kes": 99, "days": 7, "label": "Lite, 1 week"},
+    "max_monthly": {"tier": "max", "kes": 299, "days": 30, "label": "Max, 1 month"},
     "pro_monthly": {"tier": "pro", "kes": 799, "days": 30, "label": "Pro, 1 month"},
 }
+LEGACY_PLANS = {"student_daily": "go_daily", "student_weekly": "lite_weekly", "student_monthly": "max_monthly"}
+
+
+def resolve_plan(plan_id: str | None) -> str | None:
+    """Current plan id for a current or pre-rename id (same prices), else None."""
+    plan_id = LEGACY_PLANS.get(plan_id, plan_id)
+    return plan_id if plan_id in PLANS else None
+
 
 COUNTERS = {
     "typed": [("text", "day")],

@@ -19,6 +19,12 @@ class Settings:
     groq_api_key = os.getenv("GROQ_API_KEY", "")
     groq_base = os.getenv("GROQ_BASE", "https://api.groq.com/openai/v1")
     text_model = os.getenv("TEXT_MODEL", "openai/gpt-oss-20b")
+    # Text model per plan. Empty = use TEXT_MODEL. Pro defaults to the larger model of the same family,
+    # so prompts and reasoning behave the same way. Visual analysis uses VISION_MODEL on every plan.
+    go_text_model = os.getenv("GO_TEXT_MODEL", "")
+    lite_text_model = os.getenv("LITE_TEXT_MODEL", "")
+    max_text_model = os.getenv("MAX_TEXT_MODEL", "")
+    pro_text_model = os.getenv("PRO_TEXT_MODEL", "openai/gpt-oss-120b")
     vision_model = os.getenv("VISION_MODEL", "qwen/qwen3.8-27b")
     reasoning_effort = os.getenv("LLM_REASONING_EFFORT", "low")
     max_output_tokens = int(os.getenv("MAX_OUTPUT_TOKENS", "800"))
@@ -50,6 +56,19 @@ class Settings:
 
     paystack_secret = os.getenv("PAYSTACK_SECRET_KEY", "")
     paystack_callback_url = os.getenv("PAYSTACK_CALLBACK_URL", "")
+
+
+    def text_model_for(self, tier: str) -> str:
+        return {
+            "go": self.go_text_model or self.text_model,
+            "lite": self.lite_text_model or self.text_model,
+            "max": self.max_text_model or self.text_model,
+            "pro": self.pro_text_model or self.text_model,
+        }.get(tier, self.text_model)
+
+    @property
+    def all_text_models(self) -> set[str]:
+        return {self.text_model_for(t) for t in ("free", "go", "lite", "max", "pro")}
 
 
 settings = Settings()

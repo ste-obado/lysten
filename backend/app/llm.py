@@ -63,7 +63,7 @@ async def stream_chat(
         "max_tokens": min(max_tokens or settings.max_output_tokens, settings.max_output_tokens),
         "temperature": 0.3,
     }
-    if settings.reasoning_effort and model == settings.text_model:
+    if settings.reasoning_effort and model in settings.all_text_models:
         payload["reasoning_effort"] = settings.reasoning_effort
     headers = {"Authorization": f"Bearer {settings.groq_api_key}"}
     async with client().stream(

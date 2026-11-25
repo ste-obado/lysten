@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CHAT_CAP, IDLE_MS, LABEL, REPLACE, SIZES, oneLine, toPlain } from './lib.js';
+import { CHAT_CAP, IDLE_MS, LABEL, REPLACE, SIZES, TEXT_MAX, fileRequest, oneLine, planChat, toPlain } from './lib.js';
 
 const L = window.lysten;
 const EMPTY = { text: '', source: 'typed', confidence: 0, preview: null, copyFailed: false, manual: false };
@@ -38,6 +38,7 @@ export function useCard() {
   const [loggedIn, setLoggedIn] = useState(true);
   const [customs, setCustoms] = useState([]);
   const [prefs, setPrefs] = useState({ theme: 'system', textSize: 'md', lang: 'English' });
+  const [name, setName] = useState('');
   const [systemDark, setSystemDark] = useState(darkQuery.matches);
   const [pinned, setPinned] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
@@ -55,6 +56,7 @@ export function useCard() {
   const startChat = (parent) => { chat.current = freshChat(parent); setThread(threadOf(chat.current.messages)); };
   const rollNeeded = () => { const c = chat.current; return c.turns > 0 && (c.full || Date.now() - c.last > IDLE_MS); };
   const undoTimer = useRef(0);
+  const saveDocRef = useRef(() => {});
 
   const setBusyBoth = (v) => { busyRef.current = v; setBusy(v); };
   const patch = (id, fn) => setThread((t) => t.map((m) => (m.kind === 'ai' && m.id === id ? fn(m) : m)));
@@ -66,6 +68,8 @@ export function useCard() {
     const s = await L.settings.get();
     const next = { theme: s.theme || 'system', textSize: SIZES.includes(s.textSize) ? s.textSize : 'md', lang: s.lang || 'English' };
     langRef.current = next.lang; applyPrefs(next); setPrefs(next);
+    if (!busyRef.current) setActionsOpen(s.actionsCollapsed === false); // the account's saved fold state
+    setName(String(s.displayName || '').trim().split(/\s+/)[0] || ''); // first name only, for the greeting
   }, []);
 
   const checkAuth = useCallback(async () => {
@@ -104,10 +108,11 @@ export function useCard() {
     if (busyRef.current) return;
     const c = ctxRef.current;
     const id = ++seq.current;
-    const visual = !!opts.visual;
     const isChat = action === 'chat';
-    const source = visual ? 'screen_visual' : c.source === 'screen' ? 'screen_ocr' : c.text ? 'selection' : 'typed';
-    const label = isChat ? opts.instruction
+    const plan = isChat ? planChat(c, opts.instruction || '') : null; // how a typed message is sent (see lib.js)
+    const visual = isChat ? plan.visual : !!opts.visual;
+    const source = visual ? 'screen_visual' : plan && plan.pasted ? 'typed' : c.source === 'screen' ? 'screen_ocr' : c.text ? 'selection' : 'typed';
+    const label = isChat ? plan.label
       : action === 'translate' ? `Translate to ${langRef.current}`
       : opts.name || LABEL[action] || action;
 
@@ -118,15 +123,16 @@ export function useCard() {
       chat.current.source = c.text.slice(0, 300);
     }
     lastRun.current = { action, opts, pushed: false };
-    runRef.current = { id, action, source, label, text: '', input: isChat ? opts.instruction : c.text };
-    setNotice(null); setDebug(null); setActionsOpen(false); // the actions row stays collapsed while an answer streams
+    runRef.current = { id, action, source, label, text: '', input: isChat ? opts.instruction : c.text, file: isChat ? fileRequest(opts.instruction) : null };
+    setNotice(plan && plan.cut ? { kind: 'info', text: `Only the first ${TEXT_MAX} characters were used.` } : null);
+    setDebug(null); setActionsOpen(false); // the actions row stays collapsed while an answer streams
     setThread((t) => [...t,
       { key: `u${id}`, kind: 'user', text: label },
       { key: `a${id}`, kind: 'ai', id, text: '', status: 'streaming', canReplace: REPLACE.has(action) && c.source === 'selection', canRegen: true }]);
     setBusyBoth(true);
 
-    const res = await L.act({ id, action, source, text: c.text, instruction: opts.instruction || '', language: langRef.current,
-      useImage: visual, history: isChat ? convoOf() : [] });
+    const res = await L.act({ id, action, source, text: isChat ? plan.text : c.text, instruction: isChat ? plan.instruction : opts.instruction || '',
+      language: langRef.current, useImage: visual, history: isChat ? convoOf() : [] });
     if (res && res.ok === false) {
       dropTurn(id); runRef.current = null; setBusyBoth(false);
       setNotice({ kind: 'error', text: 'No screenshot to analyse. Press Ctrl+Shift+S first.' });
@@ -140,6 +146,7 @@ export function useCard() {
       cur.text += ev.t; patch(cur.id, (m) => ({ ...m, text: cur.text }));
     } else if (ev.type === 'done') {
       patch(cur.id, (m) => ({ ...m, status: 'done' })); setBusyBoth(false);
+      if (cur.file && cur.text.trim()) saveDocRef.current(cur.file, cur.text); // they asked for a PDF/Word file: open Save
       setRemaining(ev.remaining); if (ev.tier) setTier(ev.tier); setDebug(ev.debug || null);
       L.history.add({ action: cur.action, input: cur.input, output: cur.text });
       const ch = chat.current;
@@ -152,7 +159,9 @@ export function useCard() {
     } else if (ev.type === 'limit') {
       dropTurn(cur.id); runRef.current = null; setBusyBoth(false);
       const what = { text: 'text actions', shots: 'screenshots', visual: 'visual analyses' }[ev.counter] || 'actions';
-      setNotice({ kind: 'error', text: `You've used all your ${what} ${ev.period === 'week' ? 'this week' : 'today'}.`,
+      const text = ev.counter === 'tokens' ? "You've reached today's AI allowance. It resets tomorrow."
+        : `You've used all your ${what} ${ev.period === 'week' ? 'this week' : 'today'}.`;
+      setNotice({ kind: 'error', text,
         action: { label: 'See plans', fn: () => L.openPanel('plan') } });
     } else if (ev.type === 'auth') {
       dropTurn(cur.id); runRef.current = null; setBusyBoth(false); checkAuth();
@@ -221,6 +230,8 @@ export function useCard() {
     clearUndoTimer();
     setNotice({ kind: 'info', text: `Saved ${r.path.split(/[\\/]/).pop()}`, action: { label: 'Show', fn: () => L.docShow(r.path) } });
   }, []);
+
+  saveDocRef.current = saveDoc;
 
   // ---------- conversation management ----------
   const refreshChats = useCallback(async () => {
@@ -321,10 +332,10 @@ export function useCard() {
   }, [loadPrefs, checkAuth, refreshMe, refreshChats]);
 
   return {
-    ctx, thread, busy, loggedIn, customs, prefs, remaining, tier, dev, debug, notice, pinned, copiedKey, focusTick,
+    ctx, thread, busy, loggedIn, customs, prefs, name, remaining, tier, dev, debug, notice, pinned, copiedKey, focusTick,
     savedChats, chatPanelOpen, chatQuery, setChatQuery, newConversation, openChatPanel, renameConversation, deleteConversation, resumeConversation,
     actionsOpen: actionsOpen && !busy, moreOpen, effectiveDark,
-    toggleActions: () => { if (!busyRef.current) setActionsOpen((v) => !v); },
+    toggleActions: () => { if (busyRef.current) return; setActionsOpen(!actionsOpen); L.settings.set({ actionsCollapsed: actionsOpen }); },
     toggleMore: () => setMoreOpen((v) => !v),
     run, ask, showLocal, saveDoc, stop, regenerate, copy, replace, undo, toggleTheme, cycleSize, setLang, togglePin,
     close: () => L.hide(), openPanel: (tab) => L.openPanel(tab),
