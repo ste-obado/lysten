@@ -9,7 +9,7 @@ contextBridge.exposeInMainWorld('lysten', {
   verifyCode: invoke('auth:verify'), sendCode: invoke('auth:sendcode'), setPassword: invoke('auth:newpassword'), cancelRecovery: invoke('auth:cancelrecovery'),
   dev: invoke('dev'),
   profile: { get: invoke('profile:get'), save: invoke('profile:save') },
-  me: invoke('me'), plans: invoke('plans'), checkout: invoke('checkout'),
+  me: invoke('me'), plans: invoke('plans'), quote: invoke('quote'), checkout: invoke('checkout'),
   act: invoke('act'), cancel: invoke('act:cancel'), undo: invoke('undo'), resize: invoke('resize'), openPanel: invoke('panel:open'), replace: invoke('replace'), docSave: invoke('doc:save'), docShow: invoke('doc:show'), copy: invoke('copy'), hide: invoke('hide'), setPinned: invoke('pin'),
   history: { list: invoke('history:list'), add: invoke('history:add'), clear: invoke('history:clear'),
     export: invoke('history:export'), import: invoke('history:import') },

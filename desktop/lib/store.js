@@ -44,12 +44,25 @@ function cleanChat(c) {
   if (!c || typeof c.id !== 'string' || !Array.isArray(c.messages)) return null;
   const messages = c.messages.slice(-40).map((m) => {
     if (m && m.role === 'divider') return { role: 'divider', text: str(m.text, 120), link: m.link ? str(m.link, 60) : undefined };
-    if (m && (m.role === 'user' || m.role === 'assistant')) return { role: m.role, label: str(m.label, 80), content: str(m.content, 4000) };
+    if (m && (m.role === 'user' || m.role === 'assistant')) {
+      // sel = which highlights this exchange was about; local = answered on this computer (never sent to the model)
+      const sel = Array.isArray(m.sel) ? m.sel.slice(0, 4).map((x) => str(x, 40)) : undefined;
+      return { role: m.role, label: str(m.label, 80), content: str(m.content, 4000), sel, local: m.local ? true : undefined };
+    }
     return null;
   }).filter(Boolean);
+  // Everything the user highlighted in this chat (kept per chat, so selections never leak between conversations).
+  const KINDS = ['error', 'data', 'code', 'text'];
+  const selections = (Array.isArray(c.selections) ? c.selections : []).slice(-12)
+    .filter((s) => s && typeof s.id === 'string' && typeof s.text === 'string')
+    .map((s) => ({ id: str(s.id, 40), text: str(s.text, 6000), kind: KINDS.includes(s.kind) ? s.kind : 'text', label: str(s.label, 60),
+      source: str(s.source, 20) || 'selection', at: Number(s.at) || Date.now() }));
+  const known = new Set(selections.map((s) => s.id));
+  const pick = (id) => (typeof id === 'string' && known.has(id) ? id : undefined);
   return { id: str(c.id, 60), created: Number(c.created) || Date.now(), ts: Date.now(), title: str(c.title, 80) || 'Chat',
     source: str(c.source, 300), parentId: c.parentId ? str(c.parentId, 60) : undefined,
-    turns: Math.max(0, Math.min(100, Number(c.turns) || 0)), cap: Math.max(1, Math.min(100, Number(c.cap) || 8)), full: !!c.full, messages };
+    turns: Math.max(0, Math.min(100, Number(c.turns) || 0)), cap: Math.max(1, Math.min(100, Number(c.cap) || 8)), full: !!c.full, messages,
+    selections, activeSel: pick(c.activeSel), focusSel: pick(c.focusSel) };
 }
 function chatSave(c) {
   const clean = cleanChat(c);

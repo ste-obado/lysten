@@ -52,8 +52,6 @@ export const REMAIN_LABEL = {
   shots_day: 'screenshots left today',
   visual_day: 'visual analyses left today',
   visual_week: 'visual analyses left this week',
-  bonus_text: 'bonus text actions (from your purchases)',
-  bonus_visual: 'bonus visual analyses (from your purchases)',
 };
 
 // A chat holds up to CHAT_CAP exchanges. A new highlight continues the chat if the last answer was

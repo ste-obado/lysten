@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CHAT_CAP, IDLE_MS, LABEL, REPLACE, SIZES, TEXT_MAX, fileRequest, oneLine, planChat, toPlain } from './lib.js';
+import { addSelection, resolve, selTag, selectionPayload } from './context.js';
 
 const L = window.lysten;
+const chatRecord = (ch) => ({ id: ch.id, created: ch.created, title: ch.title, source: ch.source, parentId: ch.parentId, turns: ch.turns, cap: CHAT_CAP,
+  full: ch.full, messages: ch.messages, selections: ch.selections, activeSel: ch.activeSel, focusSel: ch.focusSel });
 const EMPTY = { text: '', source: 'typed', confidence: 0, preview: null, copyFailed: false, manual: false };
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 
@@ -15,11 +18,15 @@ const newId = () => `${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
 // carry = the last two exchanges of the chat this one continues. They go to the model but are not shown or counted.
 const freshChat = (parent) => ({
   id: newId(), created: Date.now(), last: Date.now(), parentId: parent ? parent.id : undefined, title: '', source: '', turns: 0, full: false,
+  // Every highlight of THIS conversation. A linked continuation keeps them; any other new chat starts empty (no leaking between chats).
+  selections: parent ? (parent.selections || []).slice() : [], activeSel: parent ? parent.activeSel || null : null, focusSel: parent ? parent.focusSel || null : null,
   carry: parent ? parent.messages.filter((m) => m.role !== 'divider').slice(-4).map(({ role, content }) => ({ role, content })) : [],
   messages: parent ? [{ role: 'divider', text: `Continued from: ${parent.title || 'previous chat'}`, link: parent.id }] : [],
 });
-const threadOf = (messages) => messages.map((m, i) => (m.role === 'divider' ? { key: `r${i}`, kind: 'divider', text: m.text, link: m.link }
-  : m.role === 'user' ? { key: `r${i}`, kind: 'user', text: m.label || m.content }
+// using = which highlights a question was about; only worth showing once the chat has more than one.
+const usingOf = (m, sels) => (sels.length > 1 && m.sel && m.sel.length ? selTag(sels, m.sel) : '');
+const threadOf = (messages, sels = []) => messages.map((m, i) => (m.role === 'divider' ? { key: `r${i}`, kind: 'divider', text: m.text, link: m.link }
+  : m.role === 'user' ? { key: `r${i}`, kind: 'user', text: m.label || m.content, using: usingOf(m, sels) }
   : { key: `r${i}`, kind: 'ai', id: -1 - i, text: m.content, status: 'done', canReplace: false, canRegen: false }));
 
 let wired = false; // L.on() has no "off", so the listeners are attached exactly once
@@ -47,14 +54,26 @@ export function useCard() {
   const [savedChats, setSavedChats] = useState([]);
   const [chatPanelOpen, setChatPanelOpen] = useState(false);
   const [chatQuery, setChatQuery] = useState('');
+  const [sels, setSels] = useState({ list: [], active: null }); // the selections of the chat on screen (the list lives in chat.current)
+  const [selPanelOpen, setSelPanelOpen] = useState(false);
 
   // Refs hold what the long-lived event handlers need to read without going stale.
   const ctxRef = useRef(ctx); const busyRef = useRef(false); const langRef = useRef('English');
   const pinnedRef = useRef(false);
   const seq = useRef(0); const runRef = useRef(null); const lastRun = useRef(null);
   const chat = useRef(freshChat()); // the conversation the card is showing
-  const convoOf = () => [...chat.current.carry, ...chat.current.messages.filter((m) => m.role !== 'divider').map(({ role, content }) => ({ role, content }))].slice(-6);
-  const startChat = (parent) => { chat.current = freshChat(parent); setThread(threadOf(chat.current.messages)); };
+  // Used for pasted text only; typed questions pick their own context (see context.js).
+  const convoOf = () => [...chat.current.carry, ...chat.current.messages.filter((m) => m.role !== 'divider' && !m.local).map(({ role, content }) => ({ role, content }))].slice(-6);
+  const syncSels = () => setSels({ list: chat.current.selections.slice(), active: chat.current.activeSel });
+  const startChat = (parent) => { chat.current = freshChat(parent); setThread(threadOf(chat.current.messages, chat.current.selections)); setSelPanelOpen(false); syncSels(); };
+  // Remember a highlight in the chat on screen. Never replaces an earlier one; the newest becomes active and the topic of conversation.
+  const registerSelection = (c) => {
+    const ch = chat.current;
+    const r = addSelection(ch.selections, c);
+    if (!r.sel) return c;
+    ch.selections = r.list; ch.activeSel = r.sel.id; ch.focusSel = r.sel.id; syncSels();
+    return { ...c, selId: r.sel.id };
+  };
   const rollNeeded = () => { const c = chat.current; return c.turns > 0 && (c.full || Date.now() - c.last > IDLE_MS); };
   const undoTimer = useRef(0);
   const saveDocRef = useRef(() => {});
@@ -92,50 +111,84 @@ export function useCard() {
     if (busyRef.current && runRef.current) L.cancel(runRef.current.id);
     runRef.current = null; lastRun.current = null;
     const prev = ctxRef.current;
-    ctxRef.current = next; setCtx(next);
     const c = chat.current;
     if (rollNeeded()) startChat(c.full ? c : null);          // full -> a linked chat; idle -> a fresh one
-    else if (c.turns === 0) setThread(threadOf(c.messages)); // nothing worth keeping yet
+    else if (c.turns === 0) setThread(threadOf(c.messages, c.selections)); // nothing worth keeping yet
     else if (next.text !== prev.text || next.source !== prev.source) { // same chat, new selection
       const text = oneLine(next.text).slice(0, 80) || (next.source === 'screen' ? 'Screenshot' : '');
       if (text) { c.messages.push({ role: 'divider', text }); setThread((t) => [...t, { key: `d${++seq.current}`, kind: 'divider', text }]); }
     }
-    setNotice(null); setDebug(null); setActionsOpen(false); setMoreOpen(false); setBusyBoth(false);
+    const kept = registerSelection(next); // into whichever chat is on screen now
+    ctxRef.current = kept; setCtx(kept);
+    setSelPanelOpen(false);
+    setNotice(null); setDebug(null); setActionsOpen(false); setMoreOpen(false); setEditing(false); setBusyBoth(false);
     setFocusTick((n) => n + 1);
     loadPrefs(); checkAuth().then((ok) => ok && refreshMe());
   }, [loadPrefs, checkAuth, refreshMe]);
 
+  // A question about the highlights themselves is answered here: instant, no model call, no limit used.
+  const answerLocally = (id, label, res) => {
+    const ch = chat.current;
+    if (res.targets.length) ch.focusSel = res.targets[res.targets.length - 1].id;
+    ch.messages.push({ role: 'user', label, content: label, local: true, sel: [] }, { role: 'assistant', content: res.answer, local: true, sel: [] });
+    ch.last = Date.now();
+    if (ch.turns > 0) L.chats.save(chatRecord(ch)).then(() => L.chats.list()).then(setSavedChats);
+    setNotice(null); setDebug(null); setActionsOpen(false);
+    setThread((t) => [...t, { key: `u${id}`, kind: 'user', text: label },
+      { key: `a${id}`, kind: 'ai', id, text: res.answer, status: 'done', canReplace: false, canRegen: false }]);
+  };
+
   // ---------- running an action ----------
   const run = useCallback(async (action, opts = {}) => {
     if (busyRef.current) return;
-    const c = ctxRef.current;
+    let c = ctxRef.current;
     const id = ++seq.current;
     const isChat = action === 'chat';
-    const plan = isChat ? planChat(c, opts.instruction || '') : null; // how a typed message is sent (see lib.js)
+    clearUndoTimer();
+    if (rollNeeded()) { // a long pause or a full chat: the next message starts a new chat. The highlight still on the card goes with it.
+      startChat(chat.current.full ? chat.current : null);
+      if (c.text.trim() && !chat.current.selections.length) { c = registerSelection(c); ctxRef.current = c; setCtx(c); }
+    }
+    let plan = isChat ? planChat(c, opts.instruction || '') : null; // how a typed message is sent (see lib.js)
+    let res = null;
+    if (isChat && !plan.pasted) {
+      // Which highlight(s) is this about, and which earlier messages are worth sending? (context.js)
+      const ch = chat.current;
+      res = resolve(plan.instruction, { selections: ch.selections, activeId: ch.activeSel, focusId: ch.focusSel, messages: [...ch.carry, ...ch.messages] });
+      if (res.intent === 'local') { answerLocally(id, plan.label, res); return; }
+      if (res.targets.length) ch.focusSel = res.targets[res.targets.length - 1].id;
+      if (ch.selections.length) {
+        const onlyActive = res.targets.length === 1 && res.targets[0].id === ch.activeSel; // the screenshot itself only belongs to the active one
+        plan = { ...plan, text: selectionPayload(res.targets, ch.selections), visual: plan.visual && onlyActive };
+      }
+    }
     const visual = isChat ? plan.visual : !!opts.visual;
-    const source = visual ? 'screen_visual' : plan && plan.pasted ? 'typed' : c.source === 'screen' ? 'screen_ocr' : c.text ? 'selection' : 'typed';
+    const usesScreen = res && res.targets.length ? res.targets.some((t) => t.source === 'screen') : c.source === 'screen';
+    const source = visual ? 'screen_visual' : plan && plan.pasted ? 'typed'
+      : isChat ? (plan.text ? (usesScreen ? 'screen_ocr' : 'selection') : 'typed')
+      : c.source === 'screen' ? 'screen_ocr' : c.text ? 'selection' : 'typed';
     const label = isChat ? plan.label
       : action === 'translate' ? `Translate to ${langRef.current}`
       : opts.name || LABEL[action] || action;
+    const selIds = res ? res.targets.map((t) => t.id) : (c.selId ? [c.selId] : []);
+    const file = isChat ? fileRequest(opts.instruction) : null;
 
-    clearUndoTimer();
-    if (rollNeeded()) startChat(chat.current.full ? chat.current : null);
     if (chat.current.turns === 0 && !chat.current.title) {
       chat.current.title = (isChat ? label : `${label}: ${oneLine(c.text)}`).slice(0, 60);
       chat.current.source = c.text.slice(0, 300);
     }
     lastRun.current = { action, opts, pushed: false };
-    runRef.current = { id, action, source, label, text: '', input: isChat ? opts.instruction : c.text, file: isChat ? fileRequest(opts.instruction) : null };
+    runRef.current = { id, action, source, label, text: '', input: isChat ? opts.instruction : c.text, file, sel: selIds };
     setNotice(plan && plan.cut ? { kind: 'info', text: `Only the first ${TEXT_MAX} characters were used.` } : null);
-    setDebug(null); setActionsOpen(false); setEditing(false); // the actions row stays collapsed while an answer streams
+    setDebug(null); setActionsOpen(false); // the actions row stays collapsed while an answer streams
     setThread((t) => [...t,
-      { key: `u${id}`, kind: 'user', text: label },
+      { key: `u${id}`, kind: 'user', text: label, using: usingOf({ sel: selIds }, chat.current.selections) },
       { key: `a${id}`, kind: 'ai', id, text: '', status: 'streaming', canReplace: REPLACE.has(action) && c.source === 'selection', canRegen: true }]);
     setBusyBoth(true);
 
-    const res = await L.act({ id, action, source, doc: !!runRef.current.file, text: isChat ? plan.text : c.text, instruction: isChat ? plan.instruction : opts.instruction || '',
-      language: langRef.current, useImage: visual, history: isChat ? convoOf() : [] });
-    if (res && res.ok === false) {
+    const res2 = await L.act({ id, action, source, doc: !!file, text: isChat ? plan.text : c.text, instruction: isChat ? plan.instruction : opts.instruction || '',
+      language: langRef.current, useImage: visual, history: isChat ? (res ? res.history : convoOf()) : [] });
+    if (res2 && res2.ok === false) {
       dropTurn(id); runRef.current = null; setBusyBoth(false);
       setNotice({ kind: 'error', text: 'No screenshot to analyse. Press Ctrl+Shift+S first.' });
     }
@@ -152,11 +205,11 @@ export function useCard() {
       setRemaining(ev.remaining); if (ev.tier) setTier(ev.tier); setDebug(ev.debug || null);
       L.history.add({ action: cur.action, input: cur.input, output: cur.text });
       const ch = chat.current;
-      ch.messages.push({ role: 'user', label: cur.label, content: cur.action === 'chat' ? cur.input : `[${cur.label}] ${oneLine(cur.input).slice(0, 500)}` },
-        { role: 'assistant', content: cur.text });
+      ch.messages.push({ role: 'user', label: cur.label, content: cur.action === 'chat' ? cur.input : `[${cur.label}] ${oneLine(cur.input).slice(0, 500)}`, sel: cur.sel },
+        { role: 'assistant', content: cur.text, sel: cur.sel });
       ch.turns += 1; ch.last = Date.now(); ch.full = ch.turns >= CHAT_CAP;
       if (lastRun.current) lastRun.current.pushed = true;
-      L.chats.save({ id: ch.id, created: ch.created, title: ch.title, source: ch.source, parentId: ch.parentId, turns: ch.turns, cap: CHAT_CAP, full: ch.full, messages: ch.messages }).then(() => L.chats.list()).then(setSavedChats);
+      L.chats.save(chatRecord(ch)).then(() => L.chats.list()).then(setSavedChats);
       if (ch.full) setNotice({ kind: 'info', text: `This chat is full (${CHAT_CAP} exchanges). Your next message starts a linked chat.` });
     } else if (ev.type === 'limit') {
       dropTurn(cur.id); runRef.current = null; setBusyBoth(false);
@@ -245,10 +298,11 @@ export function useCard() {
     if (busyRef.current) stop();
     const current = chat.current;
     if (current.turns > 0 && current.messages.length) {
-      await L.chats.save({ id: current.id, created: current.created, title: current.title || 'New conversation', source: current.source,
-        parentId: current.parentId, turns: current.turns, cap: CHAT_CAP, full: current.full, messages: current.messages });
+      await L.chats.save({ ...chatRecord(current), title: current.title || 'New conversation' });
     }
     startChat(null);
+    // A new chat starts with an empty highlight list. Only what the card shows right now comes along, as it always did.
+    if (ctxRef.current.text.trim()) { const kept = registerSelection(ctxRef.current); ctxRef.current = kept; setCtx(kept); }
     setThread([]); setNotice(null); setDebug(null); setChatPanelOpen(false); setChatQuery('');
     setActionsOpen(false); setMoreOpen(false); setBusyBoth(false); setFocusTick((n) => n + 1);
     await refreshChats();
@@ -287,6 +341,21 @@ export function useCard() {
     setChatPanelOpen(false);
   }, []);
 
+  // Pick an earlier highlight from the list: it becomes the active one and the topic, with no need to select it again.
+  const activateSelection = useCallback((id) => {
+    if (busyRef.current) return;
+    const ch = chat.current; const sel = ch.selections.find((x) => x.id === id);
+    if (!sel) return;
+    ch.activeSel = id; ch.focusSel = id;
+    const next = { ...EMPTY, text: sel.text, source: 'resumed', selId: id }; // 'resumed': Replace and screenshot analysis belong to the live highlight only
+    ctxRef.current = next; setCtx(next);
+    if (ch.turns > 0) {
+      const text = `Now using: ${sel.label}`.slice(0, 100);
+      ch.messages.push({ role: 'divider', text }); setThread((t) => [...t, { key: `d${++seq.current}`, kind: 'divider', text }]);
+    }
+    syncSels(); setSelPanelOpen(false); setActionsOpen(false); setFocusTick((n) => n + 1);
+  }, []);
+
   // ---------- preferences ----------
   const savePref = (patchObj) => {
     const next = { ...prefs, ...patchObj }; setPrefs(next); applyPrefs(next); L.settings.set(patchObj);
@@ -310,10 +379,13 @@ export function useCard() {
     clearUndoTimer();
     if (busyRef.current && runRef.current) L.cancel(runRef.current.id);
     runRef.current = null; lastRun.current = null;
-    chat.current = { ...saved, last: Date.now(), carry: [] };
-    const next = { ...EMPTY, text: saved.source || '', source: 'resumed' };
+    const list = saved.selections || [];
+    chat.current = { ...saved, selections: list, activeSel: saved.activeSel || null, focusSel: saved.focusSel || null, last: Date.now(), carry: [] };
+    const act = list.find((x) => x.id === saved.activeSel) || list[list.length - 1];
+    const next = { ...EMPTY, text: act ? act.text : saved.source || '', source: 'resumed', selId: act ? act.id : undefined };
     ctxRef.current = next; setCtx(next);
-    setThread(threadOf(saved.messages)); setChatPanelOpen(false); refreshChats(); setNotice(null); setDebug(null); setActionsOpen(false); setMoreOpen(false); setBusyBoth(false);
+    syncSels(); setSelPanelOpen(false);
+    setThread(threadOf(saved.messages, list)); setChatPanelOpen(false); refreshChats(); setNotice(null); setDebug(null); setActionsOpen(false); setMoreOpen(false); setBusyBoth(false);
     setFocusTick((n) => n + 1);
     loadPrefs(); checkAuth().then((ok) => ok && refreshMe());
   }, [loadPrefs, checkAuth, refreshMe, refreshChats]);
@@ -334,15 +406,25 @@ export function useCard() {
     const onScheme = (e) => setSystemDark(e.matches);
     document.addEventListener('keydown', onKey); darkQuery.addEventListener('change', onScheme);
     loadPrefs(); checkAuth().then((ok) => ok && refreshMe()); refreshChats();
-    // The main process sizes the popup window to the card's height.
-    let raf = 0;
-    const ro = new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => L.resize(Math.ceil(document.body.getBoundingClientRect().height))); });
-    ro.observe(document.body);
-    return () => { document.removeEventListener('keydown', onKey); darkQuery.removeEventListener('change', onScheme); ro.disconnect(); };
+    return () => { document.removeEventListener('keydown', onKey); darkQuery.removeEventListener('change', onScheme); };
   }, [loadPrefs, checkAuth, refreshMe, refreshChats]);
+
+  // Window sizing. No conversation: the window follows the card's height. Conversation: the window takes a fixed
+  // chat size once and the thread scrolls inside it (see [data-mode] in card.css and the `resize` handler in main.js).
+  const chatMode = thread.length > 0;
+  useEffect(() => {
+    document.documentElement.dataset.mode = chatMode ? 'chat' : 'compact';
+    if (chatMode) { L.resize({ mode: 'chat' }); return undefined; }
+    let raf = 0;
+    const measure = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => L.resize({ mode: 'compact', h: Math.ceil(document.body.getBoundingClientRect().height) })); };
+    const ro = new ResizeObserver(measure);
+    ro.observe(document.body); measure();
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); };
+  }, [chatMode]);
 
   return {
     ctx, thread, busy, loggedIn, customs, prefs, name, remaining, tier, dev, debug, notice, pinned, copiedKey, focusTick,
+    selections: sels.list, activeSel: sels.active, selPanelOpen, toggleSelPanel: () => setSelPanelOpen((v) => !v), activateSelection,
     savedChats, chatPanelOpen, chatQuery, setChatQuery, newConversation, openChatPanel, renameConversation, deleteConversation, resumeConversation,
     actionsOpen: actionsOpen && !busy, moreOpen, effectiveDark,
     toggleActions: () => { if (busyRef.current) return; if (actionsOpen) setEditing(false); setActionsOpen(!actionsOpen); L.settings.set({ actionsCollapsed: actionsOpen }); },

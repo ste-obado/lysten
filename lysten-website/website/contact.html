@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contact · Lysten</title>
+<meta name="description" content="Contact Lysten for support, billing, privacy requests or feedback.">
+<link rel="icon" href="favicon.png">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+  <a class="brand" href="index.html"><img class="mark" src="mark.png" alt="">Lysten</a>
+  <span class="links">
+    <a href="index.html#how">How it works</a>
+    <a href="index.html#plans">Plans</a>
+    <a href="contact.html">Contact</a>
+    <a href="privacy.html">Privacy</a>
+    <a class="btn primary small" href="download.html">Download</a>
+  </span>
+</nav>
+
+<section style="border-top:0;padding-top:34px">
+  <h1 style="font-size:clamp(30px,5vw,42px)">Contact us</h1>
+  <p class="lead">Questions, a payment problem, or a request about your data. We reply by email.</p>
+
+  <div class="help-grid">
+    <a class="card" href="#support" style="text-decoration:none"><h3>Support</h3><p>Install problems, something not working.</p></a>
+    <a class="card" href="#billing" style="text-decoration:none"><h3>Billing and refunds</h3><p>A payment, a plan, a refund.</p></a>
+    <a class="card" href="#privacy" style="text-decoration:none"><h3>Privacy request</h3><p>See, correct or delete your data.</p></a>
+    <a class="card" href="#feedback" style="text-decoration:none"><h3>Feedback</h3><p>An idea or something we got wrong.</p></a>
+  </div>
+
+  <form class="form" id="contactForm" novalidate>
+    <div class="field"><label for="name">Your name</label><input id="name" name="name" autocomplete="name" required><span class="err" role="alert"></span></div>
+    <div class="field"><label for="email">Email for our reply</label><input id="email" name="email" type="email" autocomplete="email" required><span class="err" role="alert"></span></div>
+    <div class="field"><label for="topic">What is this about?</label>
+      <select id="topic" name="topic" required>
+        <option value="">Choose one</option>
+        <option value="support">Support: install or something not working</option>
+        <option value="billing">Billing, plan or refund</option>
+        <option value="privacy">Privacy request: see, correct or delete my data</option>
+        <option value="feedback">Feedback or an idea</option>
+        <option value="other">Something else</option>
+      </select><span class="err" role="alert"></span></div>
+    <div class="field"><label for="message">Message</label><textarea id="message" name="message" required></textarea>
+      <span class="hint">For a payment, include the email on your account and the payment reference. Never send your password.</span><span class="err" role="alert"></span></div>
+    <div class="hp" aria-hidden="true"><label>Leave this empty <input id="website" name="website" tabindex="-1" autocomplete="off"></label></div>
+    <label class="check"><input type="checkbox" id="agree"><span>I have read the <a href="privacy.html">Privacy Policy</a> and agree that you use these details to reply to me.</span></label>
+    <div><button class="btn primary" id="send" type="submit">Send message</button></div>
+    <div id="status" role="status" aria-live="polite" hidden></div>
+  </form>
+</section>
+<footer>
+  <span>&copy; Lysten. AI can be wrong: check what matters.</span>
+  <span><a href="privacy.html">Privacy</a> &nbsp; <a href="terms.html">Terms</a> &nbsp; <a href="contact.html">Contact</a> &nbsp; <a data-mailto hidden></a></span>
+</footer>
+</div>
+<script src="site-config.js"></script>
+<script src="site.js"></script>
+</body>
+</html>

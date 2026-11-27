@@ -16,7 +16,7 @@ const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
 const flash = (btn, text) => { const o = btn.textContent; btn.textContent = text; setTimeout(() => { btn.textContent = o; }, 1100); };
 const say = (id, text, error) => { const m = $(id); m.className = error ? 'msg error' : 'msg'; m.textContent = text || ''; };
 
-const REMAIN_LABEL = { text_day: 'Text actions today', shots_day: 'Screenshots today', visual_day: 'Visual analyses today', visual_week: 'Visual analyses this week', bonus_text: 'Bonus text actions', bonus_visual: 'Bonus visual analyses' };
+const REMAIN_LABEL = { text_day: 'Text actions today', shots_day: 'Screenshots today', visual_day: 'Visual analyses today', visual_week: 'Visual analyses this week' };
 const LANGS = ['English', 'Kiswahili', 'French', 'Spanish', 'German', 'Arabic', 'Hindi', 'Chinese'];
 const TABS = ['history', 'mine', 'plan', 'profile', 'dev'];
 let customs = [];
@@ -142,15 +142,10 @@ async function renderPlan() {
   const data = await refreshMe();
   const now = $('planNow'); clear(now);
   if (data) {
-    now.append(el('strong', {}, `${cap(data.tier || 'free')} plan`));
-    if (data.tier && data.tier !== 'free' && data.expires_at) {
-      const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
-      now.append(el('p', { class: 'hint' }, `Your plans run until ${fmt(data.expires_at)}`));
-      if ((data.queued || []).length && data.current_ends_at) {
-        const next = data.queued.map((q) => `${cap(q.tier)} (${Math.round(q.days)} days)`).join(', ');
-        now.append(el('p', { class: 'hint' }, `${cap(data.tier)} runs until ${fmt(data.current_ends_at)}. Then: ${next}.`));
-      }
-    }
+    now.append(el('strong', {}, `${data.tier_name || cap(data.tier || 'free')} plan`));
+    if (data.tier && data.tier !== 'free' && data.expires_at) now.append(el('p', { class: 'hint' }, `Active until ${fmt(data.expires_at)}`));
+    // A cheaper plan that was paid for while this one is running waits here until this one ends.
+    if (data.scheduled) now.append(el('p', { class: 'hint' }, `Next: ${data.scheduled.tier_name || cap(data.scheduled.tier)} starts ${fmt(data.scheduled.starts_at)}`));
   }
   const usage = $('usage'); clear(usage);
   Object.entries((data && data.remaining) || {}).forEach(([k, v]) => {
@@ -167,20 +162,40 @@ async function renderPlan() {
   renderPayments();
   const r = await L.plans(); const list = $('planList'); clear(list);
   if (!r.ok) { list.append(el('p', { class: 'empty' }, r.error || 'Plans are unavailable right now.')); return; }
-  r.data.plans.forEach((p) => list.append(el('div', { class: 'plan' },
-    el('div', {}, el('strong', {}, p.label), el('div', { class: 'meta' }, `KSh ${p.kes}`)),
-    el('button', { class: 'primary', onclick: () => buy(p.id) }, 'Pay'))));
+  // Ask the server what each plan would do for THIS account, so the button says the truth before any money moves.
+  const quotes = await Promise.all(r.data.plans.map((p) => L.quote(p.id)));
+  r.data.plans.forEach((p, i) => {
+    const q = quotes[i];
+    let label = 'Pay'; let note = ''; let blocked = false;
+    if (q.ok) {
+      const a = q.data.action;
+      label = { start: 'Pay', extend: 'Renew', upgrade: 'Upgrade', schedule: 'Switch later' }[a] || 'Pay';
+      if (a === 'extend') note = `Runs until ${fmt(q.data.new_expires_at)}`;
+      else if (a === 'upgrade') note = `Starts now${q.data.credit_days ? `, plus ${q.data.credit_days} days for your unused time` : ''}`;
+      else if (a === 'schedule') note = `Starts when your current plan ends (${fmt(q.data.starts_at)})`;
+    } else if (!q.auth && !q.offline) { blocked = true; note = q.error || 'Not available right now.'; }
+    const btn = el('button', { class: 'primary', onclick: () => buy(p.id) }, label);
+    if (blocked) btn.disabled = true;
+    list.append(el('div', { class: 'plan' },
+      el('div', {}, el('strong', {}, p.label), el('div', { class: 'meta' }, `KSh ${p.kes}`), note ? el('div', { class: `meta${blocked ? ' warn' : ''}` }, note) : ''),
+      btn));
+  });
 }
+// What changes when a payment lands: a renewal or upgrade moves the end date, a scheduled plan only shows up as "next".
+const planSig = (m) => (m ? [m.plan, m.expires_at, m.scheduled && m.scheduled.plan].join('|') : '');
 async function buy(plan) {
   say('planMsg', 'Opening checkout in your browser…');
   const r = await L.checkout(plan);
   if (!r.ok) { say('planMsg', r.error, true); return; }
   say('planMsg', 'Finish paying in your browser. This page updates by itself.');
-  const before = ((await refreshMe()) || {}).expires_at;
+  const before = planSig(await refreshMe());
   for (let i = 0; i < 45; i++) { // check every 4 s for 3 minutes
     await new Promise((res) => setTimeout(res, 4000));
     const now = await refreshMe();
-    if (now && now.tier !== 'free' && now.expires_at !== before) { say('planMsg', 'Payment received. Your plan is active.'); renderPlan(); return; }
+    if (now && now.tier !== 'free' && planSig(now) !== before) {
+      say('planMsg', now.scheduled && planSig(now).split('|')[2] !== before.split('|')[2] ? 'Payment received. Your new plan starts when the current one ends.' : 'Payment received. Your plan is active.');
+      renderPlan(); return;
+    }
   }
   say('planMsg', "Still waiting. If you've paid, your plan will appear shortly.");
 }
@@ -194,7 +209,8 @@ async function renderPayments() {
     const label = p.plan_label || p.plan_name || p.label || p.plan || 'Plan';
     const amount = p.amount ?? p.kes ?? p.amount_kes;
     const when = p.paid_at || p.created_at || p.ts;
-    const meta = [when ? fmt(when) : '', p.status ? cap(String(p.status)) : ''].filter(Boolean).join(' · ');
+    const effect = { start: 'Started', extend: 'Renewed', upgrade: 'Upgraded', schedule: 'Scheduled', unapplied: 'Not applied' }[p.effect] || (p.status ? cap(String(p.status)) : '');
+    const meta = [when ? fmt(when) : '', effect, p.refunded_at ? 'Refunded' : ''].filter(Boolean).join(' · ');
     box.append(el('div', { class: 'plan' }, el('div', {}, el('strong', {}, label), el('div', { class: 'meta' }, meta)),
       el('span', {}, amount !== undefined ? `KSh ${amount}` : '')));
   });

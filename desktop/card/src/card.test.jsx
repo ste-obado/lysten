@@ -98,3 +98,83 @@ describe('asking for a file', () => {
     const r = await ask('what is a pdf'); await finish(r.id, 'A document format.'); expect(docSaves.length).toBe(0);
   });
 });
+
+describe('selection memory (through the card)', () => {
+  const DB = 'id | name | created_at\n1 | Alice | 2024-01-01\n2 | Bob | NULL';
+  const GROQ = 'Groq is an inference API that runs open models very fast.';
+  const highlight = async (text) => { await act(async () => { handlers.ctx(ctxEv({ text, source: 'selection' })); }); };
+  const askLocal = async (q) => { await act(async () => { hook.result.current.ask(q); }); };
+
+  it('follows the 7-step example without selecting again', async () => {
+    await setup(ctxEv({ text: DB, source: 'selection' }));
+    let r = await ask('Explain this'); expect(r.text).toBe(DB);
+    await finish(r.id, 'This database output lists two users and Bob has no date.');
+
+    r = await ask('What is a Docker volume?'); // unrelated: no highlight, no old messages
+    expect(r.text).toBe(''); expect(r.history).toEqual([]); expect(r.source).toBe('typed');
+    await finish(r.id, 'A volume keeps container data.');
+
+    r = await ask('Go back to the database discussion'); // the database output and what was said about it
+    expect(r.text).toBe(DB);
+    const said = r.history.map((m) => m.content).join(' ');
+    expect(said).toContain('two users'); expect(said).not.toContain('volume');
+    await finish(r.id, 'Sure. Bob has no date.');
+
+    await highlight(GROQ); // a new highlight never replaces the old one
+    expect(hook.result.current.selections).toHaveLength(2);
+    r = await ask('Explain this'); expect(r.text).toBe(GROQ);
+    await finish(r.id, 'Groq runs models on special chips.');
+
+    const before = acts.length;
+    await askLocal('What did I highlight before this?'); // answered on this computer: no server call, no limit
+    expect(acts.length).toBe(before);
+    expect(hook.result.current.thread.at(-1).text).toContain('Bob');
+
+    r = await ask('Compare the database output and Groq');
+    expect(r.text).toContain('[Selection 1 of 2'); expect(r.text).toContain('Alice'); expect(r.text).toContain('Groq is an inference');
+  });
+
+  it('shows which highlights a question used once there are several', async () => {
+    await setup(ctxEv({ text: DB, source: 'selection' })); await highlight(GROQ);
+    const r = await ask('Go back to the first one'); await finish(r.id, 'ok');
+    const bubble = hook.result.current.thread.filter((m) => m.kind === 'user').at(-1);
+    expect(bubble.using).toMatch(/^#1 /);
+  });
+
+  it('picking an earlier highlight makes it active again, and it cannot be "replaced" in the other app', async () => {
+    await setup(ctxEv({ text: DB, source: 'selection' })); await highlight(GROQ);
+    const first = hook.result.current.selections[0];
+    await act(async () => { hook.result.current.activateSelection(first.id); });
+    expect(hook.result.current.ctx.text).toBe(DB); expect(hook.result.current.ctx.source).toBe('resumed');
+    const r = await ask('Explain this'); expect(r.text).toBe(DB);
+  });
+
+  it('the same text highlighted again adds nothing new', async () => {
+    await setup(ctxEv({ text: DB, source: 'selection' })); await highlight(GROQ); await highlight(DB);
+    expect(hook.result.current.selections).toHaveLength(2);
+  });
+
+  it('a new chat starts with an empty list (only what the card shows comes along)', async () => {
+    await setup(ctxEv({ text: DB, source: 'selection' })); await highlight(GROQ);
+    expect(hook.result.current.selections).toHaveLength(2);
+    await act(async () => { await hook.result.current.newConversation(); });
+    expect(hook.result.current.selections.map((x) => x.text)).toEqual([GROQ]);
+  });
+
+  it('a chat saved to disk carries its highlights and can be resumed with them', async () => {
+    await setup(ctxEv({ text: DB, source: 'selection' })); await highlight(GROQ);
+    const r = await ask('Explain this'); await finish(r.id, 'Groq runs models fast.');
+    const saved = window.lysten.chats.save.mock.calls.at(-1)[0];
+    expect(saved.selections).toHaveLength(2); expect(saved.messages.find((m) => m.role === 'user').sel).toHaveLength(1);
+    await act(async () => { handlers['chat:resume']({ ...saved, ts: Date.now() }); });
+    expect(hook.result.current.selections).toHaveLength(2);
+    const r2 = await ask('Go back to the first one'); expect(r2.text).toBe(DB);
+  });
+
+  it('asking for a file tells the server to write a full document', async () => {
+    await setup(ctxEv({ source: 'selection', text: LONG_OCR }));
+    const r = await ask('explain step by step and give me a pdf'); expect(r.doc).toBe(true);
+    await finish(r.id, 'Step 1.');
+    expect((await ask('what is a pdf')).doc).toBe(false);
+  });
+});

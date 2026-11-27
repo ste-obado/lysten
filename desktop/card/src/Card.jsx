@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useCard } from './useCard.js';
+import { KIND_NAME } from './context.js';
 import { LANGS, PRIMARY, REMAIN_LABEL, SCREEN, SCREEN_MORE, SIZE_NAME, WORK, WRITE, contextTip, oneLine, toPlain } from './lib.js';
 
 // ---------- icons (16px grid, drawn with currentColor so both themes work) ----------
@@ -11,6 +12,7 @@ const SendIcon = () => <Svg><path d="M8 13V3.5M3.8 7.5L8 3.3l4.2 4.2" strokeLine
 const StopIcon = () => <Svg fill><rect x="4" y="4" width="8" height="8" rx="1" /></Svg>;
 const SunIcon = () => <Svg><circle cx="8" cy="8" r="2.8" /><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1" strokeLinecap="round" /></Svg>;
 const MoonIcon = () => <Svg><path d="M13 9.6A5.4 5.4 0 0 1 6.4 3a5.4 5.4 0 1 0 6.6 6.6z" strokeLinejoin="round" /></Svg>;
+const DownIcon = () => <Svg><path d="M8 3v9.5M3.8 8.5L8 12.7l4.2-4.2" strokeLinecap="round" strokeLinejoin="round" /></Svg>;
 const DotsIcon = () => <Svg><path d="M3 8h.01M8 8h.01M13 8h.01" strokeLinecap="round" strokeWidth="2.6" /></Svg>;
 
 // A small, dependency-free Markdown renderer for model replies. It renders text as
@@ -177,18 +179,50 @@ function ConversationManager({ s }) {
   );
 }
 
-function ContextChip({ ctx }) {
+function ContextChip({ s }) {
+  const { ctx, selections, activeSel, selPanelOpen } = s;
   const isScreen = ctx.source === 'screen';
   const line = oneLine(ctx.text);
+  const many = selections.length > 1;
+  const at = Math.max(0, selections.findIndex((x) => x.id === (ctx.selId || activeSel)));
   let body;
   if (line) body = <span className="hl">{line}</span>;
   else if (isScreen) body = <span className="muted">{ctx.confidence ? 'No text found on screen' : 'Reading the screen...'}</span>;
   else body = <span className="muted">Nothing selected. Type a question below.</span>;
   return (
-    <div className="ctx" title={ctx.text || undefined}>
-      {ctx.preview && <img className="thumb" src={ctx.preview} alt="Screenshot" />}
-      <span className="txt">{body}</span>
-      {isScreen && ctx.confidence > 0 && <span className="conf">{ctx.confidence}%</span>}
+    <div className="ctx-wrap">
+      <div className="ctx" title={ctx.text || undefined}>
+        {ctx.preview && <img className="thumb" src={ctx.preview} alt="Screenshot" />}
+        <span className="txt">{body}</span>
+        {isScreen && ctx.confidence > 0 && <span className="conf">{ctx.confidence}%</span>}
+        {many && (
+          <button className={`sel-count${selPanelOpen ? ' active' : ''}`} onClick={s.toggleSelPanel} aria-expanded={selPanelOpen} aria-label="Everything you highlighted in this chat"
+            title="Everything you highlighted in this chat">{at + 1}/{selections.length}</button>
+        )}
+      </div>
+      {many && selPanelOpen && <SelectionsPanel s={s} />}
+    </div>
+  );
+}
+
+// Everything highlighted in this chat, newest first. Pick one to make it the active selection again.
+function SelectionsPanel({ s }) {
+  const { selections, activeSel, ctx } = s;
+  const current = ctx.selId || activeSel;
+  const time = (ts) => new Date(ts || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return (
+    <div className="sel-panel" role="listbox" aria-label="Highlights in this chat">
+      <div className="sel-head">Highlighted in this chat</div>
+      <div className="sel-list">
+        {[...selections].map((x, i) => ({ x, i })).reverse().map(({ x, i }) => (
+          <button key={x.id} className={`sel-item${x.id === current ? ' on' : ''}`} role="option" aria-selected={x.id === current} onClick={() => s.activateSelection(x.id)} disabled={s.busy}>
+            <span className="sel-num">#{i + 1}</span>
+            <span className="sel-main"><span className="sel-label">{x.label || '(no text)'}</span>
+              <span className="sel-meta">{KIND_NAME[x.kind]} · {time(x.at)}{i === selections.length - 1 ? ' · latest' : ''}</span></span>
+            {x.id === current && <span className="sel-on">Using</span>}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -275,14 +309,24 @@ function ActionsFold({ s }) {
 function Thread({ s }) {
   const { thread, busy, copiedKey } = s;
   const ref = useRef(null); const stick = useRef(true);
+  const [away, setAway] = useState(false); // scrolled up from the newest text: show the jump button
   useLayoutEffect(() => { const el = ref.current; if (el && stick.current) el.scrollTop = el.scrollHeight; }, [thread]);
   if (!thread.length) return null;
   const lastAi = [...thread].reverse().find((m) => m.kind === 'ai');
-  const onScroll = (e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; };
+  const onScroll = (e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; setAway(!stick.current); };
+  const toLatest = () => { const el = ref.current; if (el) { stick.current = true; el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); setAway(false); } };
   return (
+    <div className="thread-wrap">
     <div className="thread" ref={ref} onScroll={onScroll} role="log" aria-busy={busy}>
       {thread.map((m) => {
-        if (m.kind === 'user') return <div key={m.key} className="bubble">{m.text}</div>;
+        if (m.kind === 'user') {
+          return (
+            <div key={m.key} className="said">
+              <div className="bubble">{m.text}</div>
+              {m.using && <div className="using" title="The highlights this question used">Using {m.using}</div>}
+            </div>
+          );
+        }
         if (m.kind === 'divider') {
           return (
             <div key={m.key} className="divider" role="separator">
@@ -307,6 +351,8 @@ function Thread({ s }) {
           </div>
         );
       })}
+    </div>
+    {away && <button className="to-latest" onClick={toLatest} aria-label="Jump to latest" title="Jump to latest"><DownIcon /></button>}
     </div>
   );
 }
@@ -351,12 +397,11 @@ function MetaBar({ s }) {
   const parts = [];
   if (dev) parts.push('DEV');
   if (tier) parts.push(tier.charAt(0).toUpperCase() + tier.slice(1));
-  const bonusText = (remaining && remaining.bonus_text && remaining.bonus_text.left) || 0;
-  const counter = first ? `${first[1].left + (first[0] === 'text_day' ? bonusText : 0)} ${REMAIN_LABEL[first[0]] || first[0]}` : '';
+  const counter = first ? `${first[1].left} ${REMAIN_LABEL[first[0]] || first[0]}` : '';
   const all = remaining ? Object.entries(remaining).map(([k, v]) => `${v.left} ${REMAIN_LABEL[k] || k}`).join('\n') : '';
   return (
     <footer className="meta">
-      <button className={`remain${first && first[1].left + (first[0] === 'text_day' ? bonusText : 0) <= 3 ? ' low' : ''}`} onClick={() => s.openPanel('plan')} title={all || 'Plans'}>
+      <button className={`remain${first && first[1].left <= 3 ? ' low' : ''}`} onClick={() => s.openPanel('plan')} title={all || 'Plans'}>
         {[parts.join(' '), counter].filter(Boolean).join(' · ') || 'Plans'}
       </button>
       <div className="meta-tools">
@@ -380,7 +425,7 @@ export default function Card() {
   const tip = contextTip(s.ctx);
 
   return (
-    <div className="card" data-actions={s.actionsOpen ? 'open' : 'closed'}>
+    <div className="card" data-actions={s.actionsOpen ? 'open' : 'closed'} data-panel={s.chatPanelOpen ? 'open' : 'closed'}>
       <Header pinned={s.pinned} onPin={s.togglePin} onClose={s.close} onCapture={() => window.lysten.captureScreen?.()} />
       <ConversationManager s={s} />
       {!s.loggedIn ? (
@@ -390,9 +435,8 @@ export default function Card() {
         </div>
       ) : (
         <>
-          <ContextChip ctx={s.ctx} />
+          <ContextChip s={s} />
           {tip && <p className="note">{tip}</p>}
-          {canAct && <ActionsFold s={s} />}
           {!s.thread.length && (
             <section className="welcome">
               <div className="welcome-title">{s.name ? `Hello ${s.name}, what's on today?` : "Hello, what's on today?"}</div>
@@ -408,6 +452,7 @@ export default function Card() {
           <Notice notice={s.notice} />
           {s.dev && s.debug && <p className="debug">{s.debug.cached ? 'dev: served from cache, no AI call'
             : `dev: ${s.debug.model}, ${s.debug.source}, first word ${s.debug.first_token_ms} ms, total ${s.debug.total_ms} ms`}</p>}
+          {canAct && <ActionsFold s={s} />}
           <Composer s={s} />
         </>
       )}

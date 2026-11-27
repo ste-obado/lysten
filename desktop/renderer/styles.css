@@ -118,3 +118,4 @@ select { width: auto; }
 ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 8px; }
 @media (max-width: 760px) { #shell { grid-template-columns: 148px minmax(0, 1fr); } .page { padding: 16px 18px 28px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+.plan .meta.warn { color: var(--danger); }

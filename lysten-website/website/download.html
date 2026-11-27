@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Lysten</title>
+<meta name="description" content="Download the Lysten installer for Windows or Linux.">
+<link rel="icon" href="favicon.png">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+  <a class="brand" href="index.html"><img class="mark" src="mark.png" alt="">Lysten</a>
+  <span class="links">
+    <a href="index.html#how">How it works</a>
+    <a href="index.html#plans">Plans</a>
+    <a href="contact.html">Contact</a>
+    <a href="privacy.html">Privacy</a>
+    <a class="btn primary small" href="download.html">Download</a>
+  </span>
+</nav>
+
+<section style="border-top:0;padding-top:34px">
+  <h1 style="font-size:clamp(30px,5vw,42px)">Download Lysten</h1>
+  <p class="lead">Highlight text anywhere, press a shortcut, and get an answer, a rewrite or a summary right where you are working.</p>
+
+  <div class="note" id="mobile" hidden>Lysten runs on Windows and Linux computers. Open this page on your computer to download it.</div>
+  <div class="note" id="other" hidden>Lysten is not available for this system yet. It runs on Windows and Linux.</div>
+  <div class="note" id="unpublished" hidden><strong>The downloads are not published yet.</strong> Please check back soon.</div>
+
+  <div class="os">
+    <div class="card" id="win">
+      <h2>Windows <span class="badge" hidden>For your computer</span></h2>
+      <p class="sub">Windows 10 or 11, 64-bit</p>
+      <div class="btns"><a class="btn primary" id="winDl" href="#">Download for Windows</a></div>
+      <details><summary>If Windows shows a warning</summary>
+        <p>Lysten is new and not code-signed yet, so Windows SmartScreen may say it protected your PC. Choose <strong>More info</strong>, then <strong>Run anyway</strong>. Only run an installer you downloaded from this page.</p>
+      </details>
+    </div>
+
+    <div class="card" id="linux">
+      <h2>Linux <span class="badge" hidden>For your computer</span></h2>
+      <p class="sub">64-bit. Works best on an X11 session.</p>
+      <div class="btns">
+        <a class="btn primary" id="appDl" href="#">Download AppImage</a>
+        <a class="btn" id="debDl" href="#">Download .deb</a>
+      </div>
+      <details><summary>How to install</summary>
+        <p><strong>.deb</strong> (Ubuntu, Debian, Mint): <code>sudo apt install ./lysten_amd64.deb</code></p>
+        <p><strong>AppImage</strong> (any distro): <code>sudo apt install xdotool</code>, then <code>chmod +x Lysten.AppImage</code> and <code>./Lysten.AppImage</code>. Ubuntu 22.04 and newer also need <code>sudo apt install libfuse2</code>.</p>
+        <p>On Wayland, Lysten cannot press copy for you. Copy your text first, then press the shortcut.</p>
+      </details>
+    </div>
+  </div>
+
+  <h2 style="margin-top:44px">After you install</h2>
+  <ol class="steps">
+    <li><strong>Create your free account.</strong><p class="faint">Open Lysten and sign up with your email. You can start on the free plan.</p></li>
+    <li><strong>Highlight some text</strong> in any app and press <span class="kbd">Ctrl</span> <span class="kbd">Shift</span> <span class="kbd">Space</span>.<p class="faint">Press <span class="kbd">Ctrl</span> <span class="kbd">Shift</span> <span class="kbd">S</span> to read text from your screen instead.</p></li>
+    <li><strong>Read your answer</strong> where you are working.<p class="faint">Ask a follow-up, or copy the answer and carry on.</p></li>
+  </ol>
+
+  <div class="note">By downloading or using Lysten you agree to the <a href="terms.html">Terms of Service</a> and the <a href="privacy.html">Privacy Policy</a>. Screen actions send what is visible on your screen to an AI provider, so close anything private first.</div>
+  <p class="faint">Trouble installing? <a href="contact.html#support">Tell us</a> what system you use and what you see.</p>
+</section>
+<footer>
+  <span>&copy; Lysten. AI can be wrong: check what matters.</span>
+  <span><a href="privacy.html">Privacy</a> &nbsp; <a href="terms.html">Terms</a> &nbsp; <a href="contact.html">Contact</a> &nbsp; <a data-mailto hidden></a></span>
+</footer>
+</div>
+<script src="site-config.js"></script>
+<script src="site.js"></script>
+</body>
+</html>
