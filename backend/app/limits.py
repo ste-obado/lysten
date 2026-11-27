@@ -5,6 +5,7 @@ Counting rules (what the user sees as "text" and "screenshots"):
   screen_ocr         -> 1 text action + 1 screenshot   (OCR'd locally, plain text model)
   screen_visual      -> 1 screenshot + 1 visual analysis (vision model, the expensive one)
 Counters reset at midnight East Africa Time; weekly counters on the ISO week.
+Allowances never add up: they are per day for the ONE plan the user has now. Unused allowance expires.
 """
 from datetime import datetime, timedelta, timezone
 
@@ -33,6 +34,20 @@ PLANS = {
     "max_monthly": {"tier": "max", "kes": 299, "days": 30, "label": "Max, 1 month"},
     "pro_monthly": {"tier": "pro", "kes": 799, "days": 30, "label": "Pro, 1 month"},
 }
+# One active subscription per user. Rank decides what a purchase means while a plan is active:
+# higher rank = upgrade (starts now), same = renewal (extends), lower = downgrade (scheduled for the end).
+TIER_RANK = {"free": 0, "go": 1, "lite": 2, "max": 3, "pro": 4}
+PLAN_OF_TIER = {p["tier"]: pid for pid, p in PLANS.items()}
+
+# Buying the plan you already have is only offered near the end of it (an early renewal).
+# Window = the smaller of this many days and a third of the plan's length (Pro/Max 3 days, Lite ~2.3 days, Go 8 hours).
+RENEW_WINDOW_DAYS = 3
+
+
+def renew_window_secs(plan_id: str) -> float:
+    return min(RENEW_WINDOW_DAYS * 86400, PLANS[plan_id]["days"] * 86400 / 3)
+
+
 LEGACY_PLANS = {"student_daily": "go_daily", "student_weekly": "lite_weekly", "student_monthly": "max_monthly"}
 
 
@@ -137,6 +152,7 @@ async def tokens_left(uid: str, tier: str) -> dict:
 
 
 async def refund(keys: list[str]) -> None:
+    """Hand back what consume() took."""
     for k in keys:
         await kv.decr(k)
 

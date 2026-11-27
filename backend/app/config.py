@@ -28,6 +28,7 @@ class Settings:
     vision_model = os.getenv("VISION_MODEL", "qwen/qwen3.8-27b")
     reasoning_effort = os.getenv("LLM_REASONING_EFFORT", "low")
     max_output_tokens = int(os.getenv("MAX_OUTPUT_TOKENS", "800"))
+    max_doc_tokens = int(os.getenv("MAX_DOC_TOKENS", "2500"))  # full documents (Word/PDF requests) need room
 
     redis_url = os.getenv("REDIS_URL", "")
 

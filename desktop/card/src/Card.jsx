@@ -11,7 +11,6 @@ const SendIcon = () => <Svg><path d="M8 13V3.5M3.8 7.5L8 3.3l4.2 4.2" strokeLine
 const StopIcon = () => <Svg fill><rect x="4" y="4" width="8" height="8" rx="1" /></Svg>;
 const SunIcon = () => <Svg><circle cx="8" cy="8" r="2.8" /><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1" strokeLinecap="round" /></Svg>;
 const MoonIcon = () => <Svg><path d="M13 9.6A5.4 5.4 0 0 1 6.4 3a5.4 5.4 0 1 0 6.6 6.6z" strokeLinejoin="round" /></Svg>;
-const DownIcon = () => <Svg><path d="M8 3v9.5M3.8 8.5L8 12.7l4.2-4.2" strokeLinecap="round" strokeLinejoin="round" /></Svg>;
 const DotsIcon = () => <Svg><path d="M3 8h.01M8 8h.01M13 8h.01" strokeLinecap="round" strokeWidth="2.6" /></Svg>;
 
 // A small, dependency-free Markdown renderer for model replies. It renders text as
@@ -38,15 +37,68 @@ function InlineMarkdown({ text }) {
   return parts;
 }
 
+async function copyToClipboard(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* fall back below */ }
+  try {
+    const t = document.createElement('textarea'); t.value = text; t.style.position = 'fixed'; t.style.opacity = '0';
+    document.body.appendChild(t); t.select(); const ok = document.execCommand('copy'); t.remove(); return ok;
+  } catch { return false; }
+}
+
+// A code block with its own Copy button (copies the raw code, no extra spaces or markdown).
+function CodeBlock({ code, lang }) {
+  const [done, setDone] = useState(false);
+  const timer = useRef(0);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const copy = async () => {
+    if (!(await copyToClipboard(code))) return;
+    setDone(true); clearTimeout(timer.current); timer.current = setTimeout(() => setDone(false), 1500);
+  };
+  return (
+    <div className="code-wrap">
+      <div className="code-head">
+        <span>{lang || 'code'}</span>
+        <button className={`code-copy${done ? ' done' : ''}`} onClick={copy} aria-label="Copy code">{done ? 'Copied ✓' : 'Copy'}</button>
+      </div>
+      <pre className="code-block"><code>{code}</code></pre>
+    </div>
+  );
+}
+
+const splitRow = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+const isSeparator = (line) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line);
+
+function Table({ rows }) {
+  const [head, ...body] = rows;
+  return (
+    <div className="table-wrap">
+      <table>
+        <thead><tr>{head.map((c, i) => <th key={i}><InlineMarkdown text={c} /></th>)}</tr></thead>
+        <tbody>{body.map((r, i) => <tr key={i}>{head.map((_, j) => <td key={j}><InlineMarkdown text={r[j] || ''} /></td>)}</tr>)}</tbody>
+      </table>
+    </div>
+  );
+}
+
 function MarkdownAnswer({ text }) {
   const lines = String(text || '').replace(/\r/g, '').split('\n');
-  const blocks = []; let paragraph = []; let list = []; let code = []; let inCode = false; let codeLang = '';
+  const blocks = []; let paragraph = []; let list = []; let code = []; let inCode = false; let codeLang = ''; let table = [];
   const flushParagraph = () => { if (paragraph.length) { blocks.push(<p key={`p${blocks.length}`}><InlineMarkdown text={paragraph.join(' ')} /></p>); paragraph = []; } };
   const flushList = () => { if (list.length) { const ordered = list[0].ordered; const Tag = ordered ? 'ol' : 'ul'; blocks.push(<Tag key={`l${blocks.length}`}>{list.map((item, i) => <li key={i}><InlineMarkdown text={item.text} /></li>)}</Tag>); list = []; } };
+  const flushTable = () => {
+    if (!table.length) return;
+    const rows = table.filter((l) => !isSeparator(l)).map(splitRow);
+    if (table.length >= 2 && isSeparator(table[1]) && rows.length) blocks.push(<Table key={`t${blocks.length}`} rows={rows} />);
+    else blocks.push(<p key={`p${blocks.length}`}>{table.join(' ')}</p>); // a lone pipe line is just text
+    table = [];
+  };
+  const flushCode = () => { blocks.push(<CodeBlock key={`c${blocks.length}`} code={code.join('\n')} lang={codeLang} />); code = []; inCode = false; codeLang = ''; };
   lines.forEach((line) => {
     const fence = line.match(/^\s*```\s*([\w+-]*)/);
-    if (fence) { flushParagraph(); flushList(); if (inCode) { blocks.push(<pre className="code-block" key={`c${blocks.length}`}><code>{code.join('\n')}</code></pre>); code = []; inCode = false; codeLang = ''; } else { inCode = true; codeLang = fence[1]; } return; }
+    if (fence) { flushParagraph(); flushList(); flushTable(); if (inCode) flushCode(); else { inCode = true; codeLang = fence[1]; } return; }
     if (inCode) { code.push(line); return; }
+    if (/^\s*\|.*\|\s*$/.test(line)) { flushParagraph(); flushList(); table.push(line); return; }
+    flushTable();
     if (!line.trim()) { flushParagraph(); flushList(); return; }
     const heading = line.match(/^\s{0,3}(#{1,3})\s+(.+)$/);
     if (heading) { flushParagraph(); flushList(); const Tag = `h${heading[1].length}`; blocks.push(<Tag key={`h${blocks.length}`}><InlineMarkdown text={heading[2]} /></Tag>); return; }
@@ -56,8 +108,8 @@ function MarkdownAnswer({ text }) {
     if (/^\s*---+\s*$/.test(line)) { flushParagraph(); flushList(); blocks.push(<hr key={`r${blocks.length}`} />); return; }
     flushList(); paragraph.push(line.trim());
   });
-  flushParagraph(); flushList();
-  if (inCode && code.length) blocks.push(<pre className="code-block" key={`c${blocks.length}`}><code>{code.join('\n')}</code></pre>);
+  flushParagraph(); flushList(); flushTable();
+  if (inCode && code.length) flushCode();
   return <div className="markdown">{blocks}</div>;
 }
 
@@ -142,50 +194,77 @@ function ContextChip({ ctx }) {
 }
 
 function ActionsFold({ s }) {
-  const { ctx, busy, actionsOpen, moreOpen, customs, prefs } = s;
+  const { ctx, busy, actionsOpen, moreOpen, customs, prefs, editing } = s;
   const hasText = !!ctx.text.trim();
   const isScreen = ctx.source === 'screen';
-  const btn = (id, label, extra) => <button key={id} className="btn" disabled={busy} onClick={() => s.run(id, extra)}>{label}</button>;
-  const group = (key, items) => <div className="group" key={key}>{items}</div>;
+  const hidden = new Set(prefs.hiddenActions || []);
+  const vis = (list) => list.filter(([id]) => !hidden.has(id));
+  const showMore = moreOpen || editing; // while managing, everything is visible so anything can be removed
 
-  const rows = [];
-  if (hasText) rows.push(group('primary', PRIMARY.map(([id, label]) => btn(id, label))));
-  if (hasText) rows.push(
-    <div className="group" key="docs">
-      <span className="glabel">Save as</span>
-      <button className="btn" disabled={busy} onClick={() => s.saveDoc('docx', ctx.text)}>Word</button>
-      <button className="btn" disabled={busy} onClick={() => s.saveDoc('pdf', ctx.text)}>PDF</button>
-    </div>);
-  if (hasText && ctx.source === 'selection') rows.push(group('write', WRITE.map(([id, label]) => btn(id, label))));
-  if (isScreen) {
-    rows.push(group('screen', [
-      hasText && <button key="local" className="btn" onClick={s.showLocal}>Extract text (free)</button>,
-      ...SCREEN.map(([id, label]) => btn(id, label, { visual: true })),
-    ]));
-  }
-  const toggleMore = <button key="more" className="btn quiet" aria-expanded={moreOpen} onClick={s.toggleMore}>{moreOpen ? 'Less' : 'More'}</button>;
+  // One action button. In manage mode it turns into a name with a small x that removes it.
+  const chip = (key, label, onRun, onRemove) => (
+    <span className={`chip${editing ? ' editing' : ''}`} key={key}>
+      <button className="btn" disabled={busy || editing} onClick={onRun}>{label}</button>
+      {editing && <button className="chip-x" onClick={onRemove} aria-label={`Remove ${label}`} title={`Remove ${label}`}>×</button>}
+    </span>
+  );
+  const builtin = (list, extra) => vis(list).map(([id, label]) => chip(id, label, () => s.run(id, extra), () => s.hideAction(id)));
+  const group = (key, items) => items.length > 0 && <div className="group" key={key}>{items}</div>;
+
+  const primary = builtin(PRIMARY);
+  const write = hasText && ctx.source === 'selection' ? builtin(WRITE) : [];
+  const work = hasText ? builtin(WORK) : [];
+  const screen = isScreen ? builtin(SCREEN, { visual: true }) : [];
+  const screenMore = isScreen ? builtin(SCREEN_MORE, { visual: true }) : [];
+  const hasMore = work.length > 0 || screenMore.length > 0 || (hasText && !hidden.has('translate'));
+  const hiddenCount = hidden.size;
 
   return (
     <section className="actions">
-      <button className="fold" aria-expanded={actionsOpen} aria-controls="actions-body" disabled={busy} onClick={s.toggleActions}>
-        <ChevronIcon /><span>Actions</span>
-      </button>
+      <div className="fold-row">
+        <button className="fold" aria-expanded={actionsOpen} aria-controls="actions-body" disabled={busy} onClick={s.toggleActions}>
+          <ChevronIcon /><span>Actions</span>
+        </button>
+        {actionsOpen && <button className="fold-manage" aria-pressed={editing} onClick={s.toggleEditing}>{editing ? 'Done' : 'Edit'}</button>}
+      </div>
       {actionsOpen && (
         <div id="actions-body" className="actions-body">
-          {rows}
-          <div className="group">{toggleMore}</div>
-          {moreOpen && (
+          {(hasText || editing) && (
             <>
-              {hasText && group('work', WORK.map(([id, label]) => btn(id, label)))}
-              {hasText && customs.length > 0 && group('custom', customs.map((c) => (
-                <button key={c.id} className="btn" disabled={busy} onClick={() => s.run('custom', { instruction: c.prompt, name: c.name })}>{c.name}</button>)))}
-              {hasText && (
+              <div className="gtitle">Your actions</div>
+              <div className="group">
+                {customs.map((c) => chip(c.id, c.name, () => s.run('custom', { instruction: c.prompt, name: c.name }), () => s.removeCustom(c.id)))}
+                <button className="btn quiet" disabled={busy} onClick={() => s.openPanel('mine')}>＋ {customs.length ? 'New' : 'Add your own action'}</button>
+              </div>
+            </>
+          )}
+          <div className="gtitle">Built-in actions</div>
+          {hasText && group('primary', primary)}
+          {!hasText && isScreen && group('primary-screen', screen)}
+          {hasText && (
+            <div className="group" key="docs">
+              <span className="glabel">Save as</span>
+              <button className="btn" disabled={busy || editing} onClick={() => s.saveDoc('docx', ctx.text)}>Word</button>
+              <button className="btn" disabled={busy || editing} onClick={() => s.saveDoc('pdf', ctx.text)}>PDF</button>
+            </div>
+          )}
+          {group('write', write)}
+          {hasText && isScreen && group('screen', [
+            <button key="local" className="btn" disabled={editing} onClick={s.showLocal}>Extract text (free)</button>, ...screen])}
+          {hasMore && !editing && <div className="group"><button className="btn quiet" aria-expanded={moreOpen} onClick={s.toggleMore}>{moreOpen ? 'Less' : 'More'}</button></div>}
+          {showMore && (
+            <>
+              {group('work', work)}
+              {hasText && !hidden.has('translate') && (
                 <label className="lang">Translate to
                   <select value={prefs.lang} onChange={(e) => s.setLang(e.target.value)}>{LANGS.map((n) => <option key={n}>{n}</option>)}</select>
                 </label>
               )}
-              {isScreen && group('screen-more', SCREEN_MORE.map(([id, label]) => btn(id, label, { visual: true })))}
+              {group('screen-more', screenMore)}
             </>
+          )}
+          {editing && hiddenCount > 0 && (
+            <div className="restore"><span>{hiddenCount} built-in {hiddenCount === 1 ? 'action' : 'actions'} hidden</span><button onClick={s.restoreActions}>Restore defaults</button></div>
           )}
         </div>
       )}
@@ -196,14 +275,11 @@ function ActionsFold({ s }) {
 function Thread({ s }) {
   const { thread, busy, copiedKey } = s;
   const ref = useRef(null); const stick = useRef(true);
-  const [away, setAway] = useState(false); // scrolled up from the newest text: show the jump button
   useLayoutEffect(() => { const el = ref.current; if (el && stick.current) el.scrollTop = el.scrollHeight; }, [thread]);
   if (!thread.length) return null;
   const lastAi = [...thread].reverse().find((m) => m.kind === 'ai');
-  const onScroll = (e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; setAway(!stick.current); };
-  const toLatest = () => { const el = ref.current; if (el) { stick.current = true; el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); setAway(false); } };
+  const onScroll = (e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; };
   return (
-    <div className="thread-wrap">
     <div className="thread" ref={ref} onScroll={onScroll} role="log" aria-busy={busy}>
       {thread.map((m) => {
         if (m.kind === 'user') return <div key={m.key} className="bubble">{m.text}</div>;
@@ -231,8 +307,6 @@ function Thread({ s }) {
           </div>
         );
       })}
-    </div>
-    {away && <button className="to-latest" onClick={toLatest} aria-label="Jump to latest" title="Jump to latest"><DownIcon /></button>}
     </div>
   );
 }
@@ -277,11 +351,12 @@ function MetaBar({ s }) {
   const parts = [];
   if (dev) parts.push('DEV');
   if (tier) parts.push(tier.charAt(0).toUpperCase() + tier.slice(1));
-  const counter = first ? `${first[1].left} ${REMAIN_LABEL[first[0]] || first[0]}` : '';
+  const bonusText = (remaining && remaining.bonus_text && remaining.bonus_text.left) || 0;
+  const counter = first ? `${first[1].left + (first[0] === 'text_day' ? bonusText : 0)} ${REMAIN_LABEL[first[0]] || first[0]}` : '';
   const all = remaining ? Object.entries(remaining).map(([k, v]) => `${v.left} ${REMAIN_LABEL[k] || k}`).join('\n') : '';
   return (
     <footer className="meta">
-      <button className={`remain${first && first[1].left <= 3 ? ' low' : ''}`} onClick={() => s.openPanel('plan')} title={all || 'Plans'}>
+      <button className={`remain${first && first[1].left + (first[0] === 'text_day' ? bonusText : 0) <= 3 ? ' low' : ''}`} onClick={() => s.openPanel('plan')} title={all || 'Plans'}>
         {[parts.join(' '), counter].filter(Boolean).join(' · ') || 'Plans'}
       </button>
       <div className="meta-tools">
@@ -305,7 +380,7 @@ export default function Card() {
   const tip = contextTip(s.ctx);
 
   return (
-    <div className="card" data-actions={s.actionsOpen ? 'open' : 'closed'} data-panel={s.chatPanelOpen ? 'open' : 'closed'}>
+    <div className="card" data-actions={s.actionsOpen ? 'open' : 'closed'}>
       <Header pinned={s.pinned} onPin={s.togglePin} onClose={s.close} onCapture={() => window.lysten.captureScreen?.()} />
       <ConversationManager s={s} />
       {!s.loggedIn ? (
@@ -317,6 +392,7 @@ export default function Card() {
         <>
           <ContextChip ctx={s.ctx} />
           {tip && <p className="note">{tip}</p>}
+          {canAct && <ActionsFold s={s} />}
           {!s.thread.length && (
             <section className="welcome">
               <div className="welcome-title">{s.name ? `Hello ${s.name}, what's on today?` : "Hello, what's on today?"}</div>
@@ -332,7 +408,6 @@ export default function Card() {
           <Notice notice={s.notice} />
           {s.dev && s.debug && <p className="debug">{s.debug.cached ? 'dev: served from cache, no AI call'
             : `dev: ${s.debug.model}, ${s.debug.source}, first word ${s.debug.first_token_ms} ms, total ${s.debug.total_ms} ms`}</p>}
-          {canAct && <ActionsFold s={s} />}
           <Composer s={s} />
         </>
       )}

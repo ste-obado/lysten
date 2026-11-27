@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from .auth import current_user
 from .config import settings
-from .db import apply_plan, get_profile, record_payment, set_tier
+from .db import get_profile, process_successful_payment, set_tier
 from .limits import PLANS, remaining, reset_usage
 
 
@@ -29,6 +29,7 @@ async def _state(uid: str) -> dict:
     return {
         "tier": p["tier"],
         "expires_at": p["expires_at"].isoformat() if p["expires_at"] else None,
+        "scheduled": p["scheduled"]["plan"] if p.get("scheduled") else None,
         "remaining": await remaining(uid, p["tier"]),
         "env": settings.env,
         "fake_llm": settings.dev_fake_llm,
@@ -70,6 +71,5 @@ async def simulate_payment(req: PayReq, user: dict = Depends(current_user)):
     plan = PLANS.get(req.plan)
     if not plan:
         raise HTTPException(400, "Unknown plan.")
-    await record_payment(f"dev_{uuid.uuid4().hex}", user["id"], req.plan, plan["kes"])
-    await apply_plan(user["id"], req.plan)
-    return await _state(user["id"])
+    action = await process_successful_payment(f"dev_{uuid.uuid4().hex}", user["id"], req.plan, plan["kes"])
+    return {**await _state(user["id"]), "action": action}

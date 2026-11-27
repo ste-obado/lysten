@@ -16,7 +16,7 @@ const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
 const flash = (btn, text) => { const o = btn.textContent; btn.textContent = text; setTimeout(() => { btn.textContent = o; }, 1100); };
 const say = (id, text, error) => { const m = $(id); m.className = error ? 'msg error' : 'msg'; m.textContent = text || ''; };
 
-const REMAIN_LABEL = { text_day: 'Text actions today', shots_day: 'Screenshots today', visual_day: 'Visual analyses today', visual_week: 'Visual analyses this week' };
+const REMAIN_LABEL = { text_day: 'Text actions today', shots_day: 'Screenshots today', visual_day: 'Visual analyses today', visual_week: 'Visual analyses this week', bonus_text: 'Bonus text actions', bonus_visual: 'Bonus visual analyses' };
 const LANGS = ['English', 'Kiswahili', 'French', 'Spanish', 'German', 'Arabic', 'Hindi', 'Chinese'];
 const TABS = ['history', 'mine', 'plan', 'profile', 'dev'];
 let customs = [];
@@ -143,7 +143,14 @@ async function renderPlan() {
   const now = $('planNow'); clear(now);
   if (data) {
     now.append(el('strong', {}, `${cap(data.tier || 'free')} plan`));
-    if (data.tier && data.tier !== 'free' && data.expires_at) now.append(el('p', { class: 'hint' }, `Active until ${fmt(data.expires_at)}`));
+    if (data.tier && data.tier !== 'free' && data.expires_at) {
+      const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+      now.append(el('p', { class: 'hint' }, `Your plans run until ${fmt(data.expires_at)}`));
+      if ((data.queued || []).length && data.current_ends_at) {
+        const next = data.queued.map((q) => `${cap(q.tier)} (${Math.round(q.days)} days)`).join(', ');
+        now.append(el('p', { class: 'hint' }, `${cap(data.tier)} runs until ${fmt(data.current_ends_at)}. Then: ${next}.`));
+      }
+    }
   }
   const usage = $('usage'); clear(usage);
   Object.entries((data && data.remaining) || {}).forEach(([k, v]) => {

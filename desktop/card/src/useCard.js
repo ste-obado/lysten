@@ -30,6 +30,7 @@ export function useCard() {
   const [busy, setBusy] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [editing, setEditing] = useState(false); // managing the actions list (remove / restore)
   const [remaining, setRemaining] = useState(null);
   const [tier, setTier] = useState('');
   const [dev, setDev] = useState(false);
@@ -37,7 +38,7 @@ export function useCard() {
   const [notice, setNotice] = useState(null);
   const [loggedIn, setLoggedIn] = useState(true);
   const [customs, setCustoms] = useState([]);
-  const [prefs, setPrefs] = useState({ theme: 'system', textSize: 'md', lang: 'English' });
+  const [prefs, setPrefs] = useState({ theme: 'system', textSize: 'md', lang: 'English', hiddenActions: [] });
   const [name, setName] = useState('');
   const [systemDark, setSystemDark] = useState(darkQuery.matches);
   const [pinned, setPinned] = useState(false);
@@ -66,7 +67,8 @@ export function useCard() {
   // ---------- reading things from the main process ----------
   const loadPrefs = useCallback(async () => {
     const s = await L.settings.get();
-    const next = { theme: s.theme || 'system', textSize: SIZES.includes(s.textSize) ? s.textSize : 'md', lang: s.lang || 'English' };
+    const next = { theme: s.theme || 'system', textSize: SIZES.includes(s.textSize) ? s.textSize : 'md', lang: s.lang || 'English',
+      hiddenActions: Array.isArray(s.hiddenActions) ? s.hiddenActions.filter((x) => typeof x === 'string').slice(0, 60) : [] };
     langRef.current = next.lang; applyPrefs(next); setPrefs(next);
     if (!busyRef.current) setActionsOpen(s.actionsCollapsed === false); // the account's saved fold state
     setName(String(s.displayName || '').trim().split(/\s+/)[0] || ''); // first name only, for the greeting
@@ -125,13 +127,13 @@ export function useCard() {
     lastRun.current = { action, opts, pushed: false };
     runRef.current = { id, action, source, label, text: '', input: isChat ? opts.instruction : c.text, file: isChat ? fileRequest(opts.instruction) : null };
     setNotice(plan && plan.cut ? { kind: 'info', text: `Only the first ${TEXT_MAX} characters were used.` } : null);
-    setDebug(null); setActionsOpen(false); // the actions row stays collapsed while an answer streams
+    setDebug(null); setActionsOpen(false); setEditing(false); // the actions row stays collapsed while an answer streams
     setThread((t) => [...t,
       { key: `u${id}`, kind: 'user', text: label },
       { key: `a${id}`, kind: 'ai', id, text: '', status: 'streaming', canReplace: REPLACE.has(action) && c.source === 'selection', canRegen: true }]);
     setBusyBoth(true);
 
-    const res = await L.act({ id, action, source, text: isChat ? plan.text : c.text, instruction: isChat ? plan.instruction : opts.instruction || '',
+    const res = await L.act({ id, action, source, doc: !!runRef.current.file, text: isChat ? plan.text : c.text, instruction: isChat ? plan.instruction : opts.instruction || '',
       language: langRef.current, useImage: visual, history: isChat ? convoOf() : [] });
     if (res && res.ok === false) {
       dropTurn(id); runRef.current = null; setBusyBoth(false);
@@ -293,6 +295,14 @@ export function useCard() {
   const toggleTheme = () => savePref({ theme: effectiveDark ? 'light' : 'dark' });
   const cycleSize = () => savePref({ textSize: SIZES[(SIZES.indexOf(prefs.textSize) + 1) % SIZES.length] });
   const setLang = (lang) => { langRef.current = lang; savePref({ lang }); };
+  // Removing a built-in action only hides it (its id is kept), so Restore defaults brings everything back.
+  const hideAction = (id) => { if (!(prefs.hiddenActions || []).includes(id)) savePref({ hiddenActions: [...(prefs.hiddenActions || []), id] }); };
+  const restoreActions = () => savePref({ hiddenActions: [] });
+  const removeCustom = async (id) => {
+    const item = customs.find((c) => c.id === id);
+    if (!window.confirm(`Delete your action "${item?.name || 'this action'}"? This cannot be undone.`)) return;
+    setCustoms(await L.custom.remove(id));
+  };
   const togglePin = async () => { const on = !pinnedRef.current; pinnedRef.current = on; setPinned(on); await L.setPinned(on); };
 
   // Continue a saved chat (from History). It keeps its own selected text but cannot replace text in another app.
@@ -324,27 +334,19 @@ export function useCard() {
     const onScheme = (e) => setSystemDark(e.matches);
     document.addEventListener('keydown', onKey); darkQuery.addEventListener('change', onScheme);
     loadPrefs(); checkAuth().then((ok) => ok && refreshMe()); refreshChats();
-    return () => { document.removeEventListener('keydown', onKey); darkQuery.removeEventListener('change', onScheme); };
-  }, [loadPrefs, checkAuth, refreshMe, refreshChats]);
-
-  // Window sizing. No conversation: the window follows the card's height. Conversation: the window takes a fixed
-  // chat size once and the thread scrolls inside it (see [data-mode] in card.css and the `resize` handler in main.js).
-  const chatMode = thread.length > 0;
-  useEffect(() => {
-    document.documentElement.dataset.mode = chatMode ? 'chat' : 'compact';
-    if (chatMode) { L.resize({ mode: 'chat' }); return undefined; }
+    // The main process sizes the popup window to the card's height.
     let raf = 0;
-    const measure = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => L.resize({ mode: 'compact', h: Math.ceil(document.body.getBoundingClientRect().height) })); };
-    const ro = new ResizeObserver(measure);
-    ro.observe(document.body); measure();
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); };
-  }, [chatMode]);
+    const ro = new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => L.resize(Math.ceil(document.body.getBoundingClientRect().height))); });
+    ro.observe(document.body);
+    return () => { document.removeEventListener('keydown', onKey); darkQuery.removeEventListener('change', onScheme); ro.disconnect(); };
+  }, [loadPrefs, checkAuth, refreshMe, refreshChats]);
 
   return {
     ctx, thread, busy, loggedIn, customs, prefs, name, remaining, tier, dev, debug, notice, pinned, copiedKey, focusTick,
     savedChats, chatPanelOpen, chatQuery, setChatQuery, newConversation, openChatPanel, renameConversation, deleteConversation, resumeConversation,
     actionsOpen: actionsOpen && !busy, moreOpen, effectiveDark,
-    toggleActions: () => { if (busyRef.current) return; setActionsOpen(!actionsOpen); L.settings.set({ actionsCollapsed: actionsOpen }); },
+    toggleActions: () => { if (busyRef.current) return; if (actionsOpen) setEditing(false); setActionsOpen(!actionsOpen); L.settings.set({ actionsCollapsed: actionsOpen }); },
+    editing, toggleEditing: () => { setEditing((v) => !v); setMoreOpen(true); }, hideAction, restoreActions, removeCustom,
     toggleMore: () => setMoreOpen((v) => !v),
     run, ask, showLocal, saveDoc, stop, regenerate, copy, replace, undo, toggleTheme, cycleSize, setLang, togglePin,
     close: () => L.hide(), openPanel: (tab) => L.openPanel(tab),

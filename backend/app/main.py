@@ -15,7 +15,7 @@ from .dev import dev_enabled, router as dev_router
 from .actions import ACTIONS, build_messages, max_tokens_for
 from .auth import current_user, verified_user
 from .config import settings
-from .db import get_profile
+from .db import get_profile, revoke_payment
 from .limits import (PLANS, TIER_NAMES, TIERS, CapacityError, LimitError, consume, refund, remaining,
                      reserve_tokens, settle_tokens, tokens_left)
 from .llm import complete, estimate_tokens, stream_chat
@@ -93,6 +93,7 @@ class ActReq(BaseModel):
     image_b64: str | None = Field(None, max_length=6_000_000)
     mime: Literal["image/png", "image/jpeg"] = "image/jpeg"
     history: list[Msg] = Field(default_factory=list, max_length=40)
+    doc: bool = False  # the user asked for a Word/PDF document: write it in full
 
     @model_validator(mode="after")
     def keep_recent_history(self):
@@ -152,6 +153,11 @@ async def plans():
     return {"plans": [{"id": k, **v, "name": TIER_NAMES[v["tier"]]} for k, v in PLANS.items()], "tiers": TIERS, "tier_names": TIER_NAMES}
 
 
+def _scheduled_view(p: dict) -> dict | None:
+    sc = p.get("scheduled")
+    return {**sc, "starts_at": sc["starts_at"].isoformat()} if sc else None
+
+
 @app.get("/me")
 async def me(user: dict = Depends(current_user)):
     p = await get_profile(user["id"])
@@ -163,6 +169,10 @@ async def me(user: dict = Depends(current_user)):
         "tier_name": TIER_NAMES[p["tier"]],
         "dev": dev_enabled(),
         "expires_at": p["expires_at"].isoformat() if p["expires_at"] else None,
+        "plan": p["plan"],
+        "scheduled": _scheduled_view(p),
+        "current_ends_at": p["current_ends_at"].isoformat() if p.get("current_ends_at") else None,  # same as expires_at
+        "queued": p.get("queued", []),  # deprecated: the scheduled plan as a list of 0 or 1
         "limits": TIERS[p["tier"]],
         "remaining": await remaining(user["id"], p["tier"]),
         "tokens": await tokens_left(user["id"], p["tier"]),
@@ -346,6 +356,14 @@ class CheckoutReq(BaseModel):
     plan: str
 
 
+@app.get("/payments/quote")
+async def payment_quote(plan: str, user: dict = Depends(current_user)):
+    """Preview before paying: action is start | extend | upgrade | schedule; 409 if this purchase is refused."""
+    if plan not in PLANS:
+        raise HTTPException(400, "Unknown plan.")
+    return await payments.quote(user, plan)
+
+
 @app.post("/payments/checkout")
 async def checkout(req: CheckoutReq, user: dict = Depends(current_user)):
     if req.plan not in PLANS:
@@ -362,6 +380,11 @@ async def webhook(request: Request):
     if event.get("event") == "charge.success":
         result = await payments.handle_success(event["data"]["reference"])
         log.info("charge.success %s -> %s", event["data"]["reference"], result)
+    elif event.get("event") == "refund.processed":
+        data = event.get("data") or {}
+        ref = data.get("transaction_reference") or (data.get("transaction") or {}).get("reference")
+        done = await revoke_payment(ref) if ref else False
+        log.info("refund.processed %s -> %s", ref, "revoked" if done else "nothing to revoke")
     return {"ok": True}
 
 

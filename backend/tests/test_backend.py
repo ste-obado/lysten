@@ -28,6 +28,7 @@ def fresh(monkeypatch):
     db._mem_profiles.clear()
     db._mem_payments.clear()
     db._mem_payment_rows.clear()
+    db._mem_events.clear()
     db._pcache.clear()
     calls = {"n": 0}
 
@@ -644,3 +645,254 @@ def test_names_before_the_rename_still_work(monkeypatch):
     assert client.get("/payments/history").json()["payments"][0]["label"] == "Lite, 1 week"
     # the old plan id is no longer offered for NEW checkouts
     assert client.post("/payments/checkout", json={"plan": "student_weekly"}).status_code == 400
+
+
+# ---------- one active subscription: renew, upgrade, scheduled downgrade, refunds ----------
+
+def buy(plan, ref=None):
+    import asyncio
+    import uuid
+    from app.limits import PLANS
+    ref = ref or uuid.uuid4().hex
+    action = asyncio.run(db.process_successful_payment(ref, UID, plan, PLANS[plan]["kes"]))
+    db._pcache.clear()
+    buy.last_ref = ref
+    return action
+
+
+def days_left(iso):
+    return (db._ts(iso) - db.datetime.now(db.timezone.utc)).total_seconds() / 86400
+
+
+def move_into_the_past(days):
+    """Let `days` go by for the stored subscription."""
+    row = db._mem_profiles[UID]
+    row["tier_expires_at"] = row["tier_expires_at"] - db.timedelta(days=days)
+    db._pcache.clear()
+
+
+def refund_webhook(ref):
+    body = json.dumps({"event": "refund.processed", "data": {"transaction_reference": ref}}).encode()
+    return client.post("/payments/webhook", content=body, headers={"x-paystack-signature": sign(body)})
+
+
+def checkout(plan):
+    return client.post("/payments/checkout", json={"plan": plan})
+
+
+@pytest.fixture
+def paystack(monkeypatch):
+    """Paystack answers every initialize call, so checkout rules can be tested without the network."""
+    class R:
+        status_code = 200
+
+        def json(self):
+            return {"status": True, "data": {"authorization_url": "https://pay.example/x"}}
+
+    async def post(url, json=None, headers=None):
+        return R()
+
+    class C:
+        pass
+
+    c = C()
+    c.post = post
+    monkeypatch.setattr(payments, "client", lambda: c)
+
+
+def test_buying_the_same_plan_twice_does_not_double_the_quota(monkeypatch):
+    monkeypatch.setitem(TIERS["pro"], "text", 3)
+    assert buy("pro_monthly") == "start"
+    assert buy("pro_monthly") == "extend"                  # if it gets through (a race), it only runs longer
+    p = client.get("/profile").json()
+    assert p["tier"] == "pro" and p["plan"] == "pro_monthly" and p["scheduled"] is None
+    assert 59.9 < days_left(p["expires_at"]) <= 60
+    codes = [act().status_code for _ in range(4)]
+    assert codes == [200, 200, 200, 429]                   # 3 a day, not 6
+
+
+def test_pro_then_max_is_an_upgrade_and_replaces_the_old_plan():
+    buy("max_monthly")
+    assert buy("pro_monthly") == "upgrade"
+    p = client.get("/profile").json()
+    assert p["tier"] == "pro" and p["scheduled"] is None and p["queued"] == []
+    assert 40.9 < days_left(p["expires_at"]) <= 41.3       # 30 days of Pro + 11.2 days of credit for the unused Max
+    assert client.get("/me").json()["limits"] == TIERS["pro"]   # Pro's allowance only, never Max + Pro
+
+
+def test_lower_plan_waits_for_the_end_of_the_current_one():
+    buy("pro_monthly")
+    assert buy("max_monthly") == "schedule"
+    p = client.get("/profile").json()
+    assert p["tier"] == "pro" and 29.9 < days_left(p["expires_at"]) <= 30
+    assert p["scheduled"]["plan"] == "max_monthly" and p["scheduled"]["tier_name"] == "Max"
+    assert 29.9 < days_left(p["scheduled"]["starts_at"]) <= 30
+    assert p["queued"] == [{"tier": "max", "days": 30}]    # old field, kept for older desktop builds
+    move_into_the_past(31)                                 # Pro is over
+    p = client.get("/profile").json()
+    assert p["tier"] == "max" and p["scheduled"] is None and 28.9 < days_left(p["expires_at"]) <= 29
+    move_into_the_past(30)                                 # and so is Max
+    assert client.get("/profile").json()["tier"] == "free"
+
+
+def test_scheduled_plan_that_ended_while_nobody_looked_is_still_right():
+    buy("lite_weekly"); buy("go_daily")                    # Lite, then Go waits behind it
+    move_into_the_past(7.5)                                # Lite over, Go (1 day) running for half a day
+    p = client.get("/profile").json()
+    assert p["tier"] == "go" and 0.4 < days_left(p["expires_at"]) < 0.6
+    move_into_the_past(1)
+    assert client.get("/profile").json()["tier"] == "free"
+
+
+def test_upgrade_keeps_the_scheduled_downgrade():
+    buy("lite_weekly"); buy("go_daily")
+    assert buy("max_monthly") == "upgrade"
+    p = client.get("/profile").json()
+    assert p["tier"] == "max" and p["scheduled"]["plan"] == "go_daily"
+
+
+def test_expired_quota_is_not_carried_over_to_a_new_plan(monkeypatch):
+    monkeypatch.setitem(TIERS["go"], "text", 2)
+    buy("go_daily")
+    act()                                                  # one of two used today
+    move_into_the_past(2)                                  # the plan ends
+    assert client.get("/me").json()["tier"] == "free"
+    buy("go_daily")                                        # buying again does not reset today's counter
+    assert [act().status_code for _ in range(3)] == [200, 429, 429]  # 1 already used today, so 1 of the 2 is left
+
+
+def test_payment_that_cannot_be_applied_is_kept_for_a_refund_and_changes_nothing():
+    buy("pro_monthly"); buy("max_monthly")
+    before = client.get("/profile").json()
+    assert buy("lite_weekly") == "unapplied"
+    after = client.get("/profile").json()
+    assert (after["tier"], after["expires_at"], after["scheduled"]) == (before["tier"], before["expires_at"], before["scheduled"])
+    assert buy.last_ref in [p["reference"] for p in client.get("/payments/history").json()["payments"]]
+
+
+def test_retried_webhook_does_not_apply_twice():
+    assert buy("pro_monthly") == "start"
+    assert buy("pro_monthly", ref=buy.last_ref) is None    # same reference: nothing happens
+    assert 29.9 < days_left(client.get("/profile").json()["expires_at"]) <= 30
+
+
+def test_every_change_is_logged():
+    buy("pro_monthly"); buy("max_monthly"); buy("pro_monthly")
+    assert [e["event"] for e in db._mem_events] == ["start", "schedule", "extend"]
+
+
+def test_old_member_without_plan_columns_is_read_from_their_tier():
+    db._mem_profiles[UID] = {"tier": "max", "tier_expires_at": db.datetime.now(db.timezone.utc) + db.timedelta(days=10)}
+    p = client.get("/profile").json()
+    assert p["tier"] == "max" and p["plan"] == "max_monthly"
+    assert buy("pro_monthly") == "upgrade"
+
+
+# ---- checkout rules (before any money is taken) ----
+
+def test_checkout_refuses_the_plan_you_already_have(paystack):
+    buy("pro_monthly")
+    r = checkout("pro_monthly")
+    assert r.status_code == 409
+    d = r.json()["detail"]
+    assert d["code"] == "already_active" and d["renew_after"] < d["expires_at"]
+
+
+def test_checkout_allows_an_early_renewal_near_the_end(paystack):
+    buy("pro_monthly")
+    move_into_the_past(28)                                 # 2 days left: inside the 3 day window
+    r = checkout("pro_monthly")
+    assert r.status_code == 200 and r.json()["action"] == "extend"
+    assert r.json()["authorization_url"].startswith("https://")
+
+
+def test_checkout_renewal_window_is_a_third_of_a_short_plan(paystack):
+    buy("lite_weekly")
+    assert checkout("lite_weekly").status_code == 409      # 7 days left
+    move_into_the_past(5)                                  # 2 days left: window is 7/3 = 2.33 days
+    assert checkout("lite_weekly").status_code == 200
+
+
+def test_checkout_tells_an_upgrade_how_much_credit_it_gets(paystack):
+    buy("max_monthly")
+    r = checkout("pro_monthly")
+    assert r.status_code == 200
+    j = r.json()
+    assert j["action"] == "upgrade" and 11.1 < j["credit_days"] < 11.3 and 41 < days_left(j["new_expires_at"]) < 41.5
+
+
+def test_checkout_for_a_lower_plan_is_a_scheduled_downgrade(paystack):
+    buy("pro_monthly")
+    r = checkout("max_monthly")
+    assert r.status_code == 200 and r.json()["action"] == "schedule"
+    assert 29.9 < days_left(r.json()["starts_at"]) <= 30
+
+
+def test_checkout_refuses_a_second_scheduled_plan(paystack):
+    buy("pro_monthly"); buy("max_monthly")
+    r = checkout("lite_weekly")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "already_scheduled"
+    assert r.json()["detail"]["scheduled_plan"] == "max_monthly"
+
+
+def test_checkout_for_a_free_account_just_starts(paystack):
+    assert checkout("max_monthly").json()["action"] == "start"
+    buy("go_daily"); move_into_the_past(2)                 # a plan that ended is the same as none
+    assert checkout("go_daily").json()["action"] == "start"
+
+
+def test_quote_previews_without_paying(paystack):
+    buy("pro_monthly")
+    assert client.get("/payments/quote", params={"plan": "max_monthly"}).json()["action"] == "schedule"
+    assert client.get("/payments/quote", params={"plan": "pro_monthly"}).status_code == 409
+    assert client.get("/payments/quote", params={"plan": "nope"}).status_code == 400
+
+
+# ---- refunds ----
+
+def test_refunding_a_scheduled_plan_cancels_it_and_leaves_the_running_one():
+    buy("pro_monthly"); ref = (buy("max_monthly"), buy.last_ref)[1]
+    assert refund_webhook(ref).status_code == 200
+    p = client.get("/profile").json()
+    assert p["tier"] == "pro" and p["scheduled"] is None and 29.9 < days_left(p["expires_at"]) <= 30
+    h = client.get("/payments/history").json()["payments"]
+    assert [x["refunded_at"] is not None for x in h if x["reference"] == ref] == [True]
+    assert refund_webhook(ref).status_code == 200          # the same notice again changes nothing
+    assert client.get("/profile").json()["tier"] == "pro"
+
+
+def test_refunding_the_plan_ends_it_and_hands_over_to_the_scheduled_one():
+    ref = (buy("pro_monthly"), buy.last_ref)[1]
+    buy("lite_weekly")
+    refund_webhook(ref)
+    p = client.get("/profile").json()
+    assert p["tier"] == "lite" and p["scheduled"] is None and 6.9 < days_left(p["expires_at"]) <= 7
+
+
+def test_refunding_an_extension_takes_back_only_that_time():
+    buy("pro_monthly"); ref = (buy("pro_monthly"), buy.last_ref)[1]
+    refund_webhook(ref)
+    p = client.get("/profile").json()
+    assert p["tier"] == "pro" and 29.9 < days_left(p["expires_at"]) <= 30
+
+
+def test_refunding_the_only_plan_returns_to_free():
+    ref = (buy("max_monthly"), buy.last_ref)[1]
+    refund_webhook(ref)
+    assert client.get("/profile").json()["tier"] == "free"
+    assert [e["event"] for e in db._mem_events] == ["start", "revoke"]
+
+
+def test_refund_notice_with_bad_signature_is_refused():
+    body = json.dumps({"event": "refund.processed", "data": {"transaction_reference": "x"}}).encode()
+    assert client.post("/payments/webhook", content=body, headers={"x-paystack-signature": "bad"}).status_code == 401
+
+
+def test_failed_or_unverified_payment_grants_nothing(monkeypatch):
+    async def failed(ref):
+        return {"status": "failed", "currency": "KES", "amount": 79900, "metadata": {"user_id": UID, "plan": "pro_monthly"}}
+
+    monkeypatch.setattr(payments, "verify_transaction", failed)
+    assert post_webhook("bad1").status_code == 200
+    assert client.get("/profile").json()["tier"] == "free"
+    assert db._mem_payment_rows == []                      # not even recorded as a purchase

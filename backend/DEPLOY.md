@@ -11,6 +11,8 @@ Supabase; Redis holds only usage counters and the answer cache, so losing it is 
 - Supabase, new project: run `schema.sql` in the SQL editor (it now includes the payment function).
 - Supabase, existing project (plans were still called Student): run `migrations/002_tier_names.sql` ONCE, BEFORE you deploy this version.
   It renames old plans in the history, moves Student members to Go/Lite/Max by the plan they last paid for, and replaces the payment function.
+- Supabase, existing project that already ran 003 (stacking): run `migrations/004_one_subscription.sql` ONCE, BEFORE you deploy this version
+  (one active subscription, no stacking, no purchase bonus). Order for an old project: 002, 003, 004.
 
 ## 2. Server setup (once)
 ```bash
@@ -55,7 +57,9 @@ one screenshot action and press Stop mid-answer. In the logs you should see one 
 ## 6. Paystack (when ready for live money)
 - Dashboard -> Settings -> API & Webhooks: webhook URL `https://api.yourdomain.com/payments/webhook`.
 - Switch `PAYSTACK_SECRET_KEY` to the live key in `.env.prod`, then `docker compose --env-file .env.prod up -d`.
-- Make one small real payment yourself first (the Student daily plan, KSh 20).
+- Make one small real payment yourself first (the Go daily plan, KSh 20).
+- Also add the `refund.processed` event to that webhook, and test one refund: the payload must contain `data.transaction_reference`.
+- Watch the logs for `could not be applied: refund it` (two checkouts raced; the second payment gave nothing).
 
 ## 7. Monitoring and routine
 - Uptime monitor (UptimeRobot) on `https://api.yourdomain.com/ready`.

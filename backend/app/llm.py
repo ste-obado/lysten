@@ -60,7 +60,7 @@ async def stream_chat(
         "model": model,
         "messages": messages,
         "stream": True,
-        "max_tokens": min(max_tokens or settings.max_output_tokens, settings.max_output_tokens),
+        "max_tokens": min(max_tokens or settings.max_output_tokens, max(settings.max_output_tokens, settings.max_doc_tokens)),
         "temperature": 0.3,
     }
     if settings.reasoning_effort and model in settings.all_text_models:

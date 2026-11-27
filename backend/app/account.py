@@ -92,7 +92,13 @@ def _profile_view(user: dict, p: dict) -> dict:
         "display_name": p.get("display_name"),
         "tier": p["tier"],
         "tier_name": TIER_NAMES[p["tier"]],
+        "plan": p.get("plan"),
         "expires_at": p["expires_at"].isoformat() if p["expires_at"] else None,
+        # A paid downgrade waiting for the current plan to end, else null.
+        "scheduled": ({**p["scheduled"], "starts_at": p["scheduled"]["starts_at"].isoformat()}
+                      if p.get("scheduled") else None),
+        "current_ends_at": p["current_ends_at"].isoformat() if p.get("current_ends_at") else None,  # same as expires_at
+        "queued": p.get("queued", []),  # deprecated: the scheduled plan as a list of 0 or 1
     }
 
 

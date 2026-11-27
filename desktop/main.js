@@ -33,7 +33,7 @@ let pinned = false, suspendHide = 0, quitting = false;
 // ---------- window: created once, hidden, so the hotkey only has to show it ----------
 function createWindow() {
   win = new BrowserWindow({
-    width: POPUP_W, height: 260, minWidth: 340, minHeight: 120, useContentSize: true, show: false, frame: false, alwaysOnTop: true, resizable: true,
+    width: POPUP_W, height: 260, useContentSize: true, show: false, frame: false, alwaysOnTop: true, resizable: false,
     skipTaskbar: true, backgroundColor: nativeTheme.shouldUseDarkColors ? '#14161a' : '#f4f5f6',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
@@ -58,27 +58,17 @@ ipcMain.handle('open:external', async (_e, value) => {
   } catch { return false; }
 });
 
-// Two window modes, reported by the card:
-//   compact: no conversation yet. The window follows the card's natural height (up to POPUP_MAX_H).
-//   chat:    a conversation exists. The window opens to a fixed chat size ONCE and then stays put:
-//            long answers scroll inside the card, the window never resizes with the text.
-// Position is only touched to keep the window on screen; the user's own dragging is never overridden.
-const POPUP_MAX_H = 540; // keep in step with `[data-mode="compact"] body { max-height }` in card/src/card.css
-const CHAT_W = 380, CHAT_H = 580;
-ipcMain.handle('resize', (_e, arg) => {
+const POPUP_MAX_H = 540; // keep in step with `body { max-height }` in card/src/card.css
+ipcMain.handle('resize', (_e, h) => {
   if (!win || win.isDestroyed()) return;
-  const req = typeof arg === 'number' ? { mode: 'compact', h: arg } : (arg || {});
   const b = win.getContentBounds();
   const wa = screen.getDisplayMatching(b).workArea;
-  const maxH = Math.max(120, wa.height - 16);
-  let width = POPUP_W, height;
-  if (req.mode === 'chat') { width = CHAT_W; height = Math.min(CHAT_H, maxH); }
-  else height = Math.max(120, Math.min(POPUP_MAX_H, maxH, Math.round(req.h || 0)));
-  if (width === b.width && height === b.height) return;
-  let x = b.x, y = b.y;
-  if (x + width > wa.x + wa.width) x = Math.max(wa.x, wa.x + wa.width - width - 8);
+  const height = Math.max(120, Math.min(POPUP_MAX_H, wa.height - 16, Math.round(h)));
+  let y = b.y;
   if (y + height > wa.y + wa.height) y = Math.max(wa.y, wa.y + wa.height - height - 8);
-  win.setContentBounds({ x, y, width, height });
+  win.setResizable(true); // Linux ignores programmatic resizing while resizable is false
+  win.setContentBounds({ x: b.x, y, width: POPUP_W, height });
+  win.setResizable(false);
 });
 
 // The bigger window: history, custom actions, plans, dev tools.
@@ -222,7 +212,7 @@ ipcMain.handle('act', async (_e, req) => {
   const body = {
     action: String(req.action), source: req.source || 'selection',
     text: String(req.text || '').slice(0, MAX_TEXT), instruction: String(req.instruction || '').slice(0, 500),
-    language: String(req.language || 'English').slice(0, 30),
+    language: String(req.language || 'English').slice(0, 30), doc: !!req.doc,
     history: (req.history || []).slice(-6).map((m) => ({ role: m.role, content: String(m.content).slice(0, 2000) })),
   };
   if (req.useImage) {

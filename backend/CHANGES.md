@@ -93,3 +93,70 @@ Real use is far lower. Check the `usage` log lines after a few weeks and adjust 
 ## Run in Supabase BEFORE deploying this version
 `migrations/002_tier_names.sql` (once). Tested on a real Postgres: Students moved by last plan, history renamed,
 payments grant once, extend the same plan, restart on a plan change, old plan names still accepted, unknown plans refused.
+
+## Documents (round 6)
+- Asking for a Word/PDF file sends `doc: true`: the model writes a complete Markdown document (title, sections,
+  tables) with up to `MAX_DOC_TOKENS` (default 2500) tokens. Short follow-ups are told to refer to the previous answer.
+- **Payment history** logs Supabase's real error and returns a clear 502 instead of a bare 500.
+- `tests/test_sql.py` runs the SQL in a throwaway Postgres (`pip install pgserver "psycopg[binary]"`); skipped if not installed.
+- Keep your own `.env`: it is not included in this zip.
+- (Round 6 also had stacking purchases and a purchase bonus. Both are replaced by round 7 below.)
+
+
+# Round 7: one active subscription, no stacking
+
+**Run `migrations/004_one_subscription.sql` once in the Supabase SQL editor (after 003), then restart the backend.**
+Fresh databases: `schema.sql` already has everything.
+
+Principle: one active subscription per user, one set of daily allowances, no stacking. Users can renew or upgrade,
+but cannot buy several subscriptions to multiply what they get.
+
+| The user has | Buys | What happens |
+|---|---|---|
+| nothing (or an ended plan) | any plan | **Start**: the plan begins now |
+| Pro, plenty of time left | Pro again | **Refused at checkout** (409 `already_active`, with `renew_after`) |
+| Pro, in the last 3 days (Lite: last 2.3 days, Go: last 8 h) | Pro again | **Extend**: same plan, runs longer. The daily allowance is NOT doubled |
+| Max | Pro | **Upgrade**: Pro starts now and REPLACES Max. The unused value of Max is credited as extra Pro days |
+| Pro | Max | **Scheduled downgrade**: paid now, starts when Pro ends. One slot; a second is refused (409 `already_scheduled`) |
+| a plan | anything, but the plan ended | quota of the ended plan is gone; the new plan starts fresh |
+| | payment fails / is not verified | nothing is granted (unchanged: only a verified payment grants anything) |
+| | payment refunded | takes back exactly what that payment gave (see below) |
+
+**Upgrade credit** = remaining time x (old price per day / new price per day), at most one extra period.
+Example: Max with 30 days left -> Pro gives 30 days + 11.2 days. Lite with 7 days left -> Max gives 30 + 9.9 days.
+
+**Refunds** (`refund.processed`): refunding the payment that started the running plan ends it (a scheduled plan then
+starts straight away); refunding an extension takes only that extra time back; refunding a scheduled plan cancels it.
+A refund never goes below the current plan's end, and works once per payment.
+
+**Daily allowances never add up** - they are counted per day (Redis) for the ONE running plan and expire with the day.
+The purchase bonus (`quota_bonuses`, `BONUS_CAP`, `bonus_text`/`bonus_visual` in `remaining`) is removed.
+
+## Database
+`subscriptions` = `profiles` (tier, plan_id, tier_expires_at, plan_ref, next_plan, next_ref). `payment_transactions` = `payments`
+(+ `effect`, `granted_secs`, `refunded_at`). `quota_ledger` = new `subscription_events`: one row for every start, extend,
+upgrade, schedule and revoke, with the payment reference. Daily quota counters stay in Redis (they are per day, not a balance).
+
+## API changes the desktop app should know
+- `GET /payments/quote?plan=...` -> `{action: start|extend|upgrade|schedule, starts_at, new_expires_at, credit_days}`, or 409.
+  Use it to label the button ("Renew", "Upgrade to Pro", "Switch to Max after this plan ends") before paying.
+- `POST /payments/checkout` now refuses duplicates BEFORE any money is taken: 409 `{"detail": {"code": "already_active",
+  "expires_at", "renew_after"}}` or `{"code": "already_scheduled", "scheduled_plan"}`; on success it also returns the quote fields.
+- `/me` and `/profile`: new `plan` (plan id) and `scheduled` (`null` or `{plan, tier, tier_name, days, starts_at}`).
+  `expires_at` is when the running plan ends. `current_ends_at` (same value) and `queued` (the scheduled plan as a list of 0
+  or 1) are kept only so older builds do not break.
+- `/me` `remaining` no longer has `bonus_text` / `bonus_visual`.
+- `/payments/history` rows have `effect`.
+
+## What to know before running the migration
+- Members who stacked plans under 003 are converted to what they have NOW: the highest banked plan runs, and ALL their
+  remaining banked time is kept on it (nobody loses time they paid for). Run once; the old bank is emptied.
+- Unused purchase-bonus balances stop working (the table is left in place, unused; drop `quota_bonuses` when you like).
+- A paid payment is never discarded: if two checkouts race and the rules refuse the second, it is recorded as `unapplied`,
+  grants nothing and logs `payment ... could not be applied: refund it` - refund it in Paystack (the refund webhook then does nothing).
+- `unapplied` / webhook-after-race extensions are the only way a same-plan purchase can land outside the renewal window.
+
+## Code
+`app/subscription.py` holds the rules (pure, tested). `schema.sql` / migration 004 have the same rules for Supabase;
+`tests/test_sql.py` runs both on the same purchase sequences and checks they agree. `limits.py` has `TIER_RANK`,
+`RENEW_WINDOW_DAYS`.
