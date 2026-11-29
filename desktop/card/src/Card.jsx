@@ -122,6 +122,7 @@ function Header({ pinned, onPin, onClose, onCapture }) {
       <div className="brand">
         <img className="mark" src="../../assets/mark.png" alt="" />
         <span className="word">Lysten</span>
+        <span className="beta" title="Lysten is still in testing">Beta</span>
       </div>
       <div className="tools">
         <button className="capture-screen" onClick={onCapture} title="Capture part of your screen">▧ <span>Screenshot</span></button>
@@ -405,6 +406,7 @@ function MetaBar({ s }) {
         {[parts.join(' '), counter].filter(Boolean).join(' · ') || 'Plans'}
       </button>
       <div className="meta-tools">
+        <button className="link-btn policy" onClick={() => s.openLegal('privacy')} title="Read the Privacy Policy and Terms">Policy</button>
         <button className="icon" onClick={s.cycleSize} title={`Text size: ${SIZE_NAME[prefs.textSize]}`} aria-label={`Text size: ${SIZE_NAME[prefs.textSize]}. Change`}>
           <span className="aa" data-size={prefs.textSize}>Aa</span>
         </button>
@@ -441,6 +443,8 @@ export default function Card() {
             <section className="welcome">
               <div className="welcome-title">{s.name ? `Hello ${s.name}, what's on today?` : "Hello, what's on today?"}</div>
               <div className="welcome-sub">Ask anything, or highlight text and press the shortcut.</div>
+              <p className="beta-note"><strong>Beta:</strong> still in testing, so expect some rough edges. Lysten is a lightweight assistant for quick help, not as capable as ChatGPT or Claude.{' '}
+                <button className="link-btn" onClick={() => s.openLegal('privacy')}>Privacy Policy</button> · <button className="link-btn" onClick={() => s.openLegal('terms')}>Terms</button></p>
               <div className="suggestions">
                 <button onClick={() => s.ask('Explain this in simple terms')}>Explain simply</button>
                 <button onClick={() => s.ask('Summarize the key points')}>Summarize</button>

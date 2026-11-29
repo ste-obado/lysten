@@ -20,7 +20,7 @@ const freshChat = (parent) => ({
   id: newId(), created: Date.now(), last: Date.now(), parentId: parent ? parent.id : undefined, title: '', source: '', turns: 0, full: false,
   // Every highlight of THIS conversation. A linked continuation keeps them; any other new chat starts empty (no leaking between chats).
   selections: parent ? (parent.selections || []).slice() : [], activeSel: parent ? parent.activeSel || null : null, focusSel: parent ? parent.focusSel || null : null,
-  carry: parent ? parent.messages.filter((m) => m.role !== 'divider').slice(-4).map(({ role, content }) => ({ role, content })) : [],
+  carry: parent ? parent.messages.filter((m) => m.role !== 'divider').slice(-4).map(({ role, content }) => ({ role, content, carry: true })) : [],
   messages: parent ? [{ role: 'divider', text: `Continued from: ${parent.title || 'previous chat'}`, link: parent.id }] : [],
 });
 // using = which highlights a question was about; only worth showing once the chat has more than one.
@@ -63,7 +63,7 @@ export function useCard() {
   const seq = useRef(0); const runRef = useRef(null); const lastRun = useRef(null);
   const chat = useRef(freshChat()); // the conversation the card is showing
   // Used for pasted text only; typed questions pick their own context (see context.js).
-  const convoOf = () => [...chat.current.carry, ...chat.current.messages.filter((m) => m.role !== 'divider' && !m.local).map(({ role, content }) => ({ role, content }))].slice(-6);
+  const convoOf = () => [...chat.current.carry, ...chat.current.messages.filter((m) => m.role !== 'divider' && !m.local)].map(({ role, content }) => ({ role, content })).slice(-6);
   const syncSels = () => setSels({ list: chat.current.selections.slice(), active: chat.current.activeSel });
   const startChat = (parent) => { chat.current = freshChat(parent); setThread(threadOf(chat.current.messages, chat.current.selections)); setSelPanelOpen(false); syncSels(); };
   // Remember a highlight in the chat on screen. Never replaces an earlier one; the newest becomes active and the topic of conversation.
@@ -147,7 +147,7 @@ export function useCard() {
     clearUndoTimer();
     if (rollNeeded()) { // a long pause or a full chat: the next message starts a new chat. The highlight still on the card goes with it.
       startChat(chat.current.full ? chat.current : null);
-      if (c.text.trim() && !chat.current.selections.length) { c = registerSelection(c); ctxRef.current = c; setCtx(c); }
+      if ((c.text.trim() || c.source === 'screen') && !chat.current.selections.length) { c = registerSelection(c); ctxRef.current = c; setCtx(c); }
     }
     let plan = isChat ? planChat(c, opts.instruction || '') : null; // how a typed message is sent (see lib.js)
     let res = null;
@@ -245,6 +245,13 @@ export function useCard() {
 
   const ask = useCallback((q) => run('chat', { instruction: q }), [run]);
 
+  // Privacy Policy / Terms open on the website (siteUrl in config.json).
+  const openLegal = useCallback(async (page) => {
+    let ok = false;
+    try { ok = await L.openLegal?.(page); } catch { ok = false; }
+    if (!ok) setNotice({ kind: 'info', text: 'The policy page address is not set up yet.' });
+  }, []);
+
   const regenerate = useCallback(() => {
     const last = lastRun.current;
     if (busyRef.current || !last) return;
@@ -302,7 +309,7 @@ export function useCard() {
     }
     startChat(null);
     // A new chat starts with an empty highlight list. Only what the card shows right now comes along, as it always did.
-    if (ctxRef.current.text.trim()) { const kept = registerSelection(ctxRef.current); ctxRef.current = kept; setCtx(kept); }
+    if (ctxRef.current.text.trim() || ctxRef.current.source === 'screen') { const kept = registerSelection(ctxRef.current); ctxRef.current = kept; setCtx(kept); }
     setThread([]); setNotice(null); setDebug(null); setChatPanelOpen(false); setChatQuery('');
     setActionsOpen(false); setMoreOpen(false); setBusyBoth(false); setFocusTick((n) => n + 1);
     await refreshChats();
@@ -430,7 +437,7 @@ export function useCard() {
     toggleActions: () => { if (busyRef.current) return; if (actionsOpen) setEditing(false); setActionsOpen(!actionsOpen); L.settings.set({ actionsCollapsed: actionsOpen }); },
     editing, toggleEditing: () => { setEditing((v) => !v); setMoreOpen(true); }, hideAction, restoreActions, removeCustom,
     toggleMore: () => setMoreOpen((v) => !v),
-    run, ask, showLocal, saveDoc, stop, regenerate, copy, replace, undo, toggleTheme, cycleSize, setLang, togglePin,
+    run, ask, openLegal, showLocal, saveDoc, stop, regenerate, copy, replace, undo, toggleTheme, cycleSize, setLang, togglePin,
     close: () => L.hide(), openPanel: (tab) => L.openPanel(tab),
   };
 }

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'">
-<title>Lysten</title>
+<title>Lysten (Beta)</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -11,7 +11,7 @@
 <section id="login" class="login" hidden>
   <form id="loginForm" class="login-box">
     <img class="mark" src="../assets/mark.png" alt="">
-    <h1>Sign in to Lysten</h1>
+    <h1>Sign in to Lysten <span class="beta">Beta</span></h1>
     <label>Email <input id="email" type="email" autocomplete="username"></label>
     <label>Password <input id="password" type="password" autocomplete="current-password"></label>
     <div class="row">
@@ -20,6 +20,7 @@
     </div>
     <div class="row links"><button id="forgot" type="button" class="ghost">Forgot password?</button></div>
     <p id="loginMsg" class="msg" role="status"></p>
+    <p class="hint legal-line">Lysten is in beta: still being tested. By continuing you agree to the <button type="button" class="link" data-legal="terms">Terms</button> and the <button type="button" class="link" data-legal="privacy">Privacy Policy</button>.</p>
   </form>
 
   <form id="codeForm" class="login-box" hidden>
@@ -46,7 +47,7 @@
 
 <div id="shell" hidden>
   <aside id="side">
-    <div class="brand"><img class="mark" src="../assets/mark.png" alt=""><span>Lysten</span></div>
+    <div class="brand"><img class="mark" src="../assets/mark.png" alt=""><span>Lysten</span><span class="beta" title="Lysten is still in testing">Beta</span></div>
     <nav id="tabs" role="tablist">
       <button role="tab" data-tab="history" aria-selected="true">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z" stroke-linejoin="round"/></svg>History
@@ -67,6 +68,7 @@
     <div class="who">
       <div id="whoName" class="who-name"></div>
       <div id="whoTier" class="who-tier"></div>
+      <div class="legal-links"><button type="button" class="link" data-legal="privacy">Privacy Policy</button> · <button type="button" class="link" data-legal="terms">Terms</button></div>
     </div>
   </aside>
 

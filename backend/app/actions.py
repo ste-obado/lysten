@@ -7,6 +7,8 @@ SYSTEM = (
     "When asked to rewrite text, output only the rewritten text. "
     "This is an ongoing conversation: short follow-ups such as 'make it shorter', 'why?', 'and the second one?' "
     "or 'in a table' refer to your previous answer and to the selected text, so use both and do not ask what they mean. "
+    "A short fragment such as 'what of python', 'in c#' or 'i meant X' means: do the same thing as the previous request, for the new subject. "
+    "Never invent content you were not given. If the selected text looks cut off or incomplete, say so in one line and answer what you can. "
     "Reply in the language the user writes in, unless asked otherwise."
 )
 # Used instead of the normal chat prompt when the user asked for a Word/PDF file (the app saves the reply).
@@ -42,7 +44,8 @@ ACTIONS = {
     "shorten": dict(kind="text", replace=True, prompt="Make this shorter while keeping the key points. Output only the shortened text."),
     # Free-form: typed questions, follow-ups, and the user's saved custom actions.
     "chat": dict(kind="chat", prompt=(
-        "Answer the question. Use the provided context if there is any. "
+        "Answer the question. The context, if any, is only what the user highlighted: use it when the question is about it, "
+        "and ignore it when the question is about something else. "
         "Follow how the user wants it (for example 'answers only' or 'step by step'). "
         "You cannot create files. If the user asks for a PDF or Word file, just write the full content as your answer: the app saves it.")),
     "custom": dict(kind="text", prompt=""),

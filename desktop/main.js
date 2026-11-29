@@ -8,6 +8,7 @@ const doc = require('./lib/doc');
 const os = require('os');
 const api = require('./lib/api');
 const ocr = require('./lib/ocr');
+const { legalUrl } = require('./lib/legal');
 
 if (!app.requestSingleInstanceLock()) app.quit();
 
@@ -15,6 +16,7 @@ const DEFAULTS = {
   apiUrl: 'http://127.0.0.1:8000', supabaseUrl: '', supabaseAnonKey: '', requireLogin: true,
   hotkeyText: 'CommandOrControl+Shift+Space', hotkeyScreen: 'CommandOrControl+Shift+S',
   ocrLangs: 'eng', copyDelayMs: 160, devMode: false,
+  siteUrl: '', // your website, e.g. https://lysten.example.com : where the Privacy Policy and Terms links in the app open
 };
 let cfg = DEFAULTS;
 try { cfg = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8')) }; } catch {}
@@ -56,6 +58,14 @@ ipcMain.handle('open:external', async (_e, value) => {
     await shell.openExternal(url.toString());
     return true;
   } catch { return false; }
+});
+
+// Privacy Policy / Terms: opened from the website set in config.json (siteUrl). The page name is fixed here, so the
+// windows can never ask for another address. Returns false when siteUrl is missing or not https (see lib/legal.js).
+ipcMain.handle('legal:open', async (_e, page) => {
+  const url = legalUrl(cfg.siteUrl, page);
+  if (!url) return false;
+  try { await shell.openExternal(url); return true; } catch { return false; }
 });
 
 // Two window modes, reported by the card:

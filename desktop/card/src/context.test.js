@@ -62,9 +62,9 @@ describe('your 7-step example', () => {
     let r = t.ask('Explain this', 'This database output lists three users and a missing date for Bob.');
     expect(r.intent).toBe('ask'); expect(r.targets.map((s) => s.id)).toEqual([db.id]); expect(r.history).toEqual([]);
 
-    // 2. an unrelated Docker question: no selection and no old messages are sent
+    // 2. an unrelated Docker question: no selection is sent, only the last exchange
     r = t.ask('What is a Docker volume?', 'A volume keeps container data on the host.');
-    expect(r.targets).toEqual([]); expect(r.history).toEqual([]); expect(r.followUp).toBe(false);
+    expect(r.targets).toEqual([]); expect(r.history).toHaveLength(2); expect(r.followUp).toBe(false);
 
     // 3. back to the database discussion: its selection AND what was said about it, not the Docker answer
     r = t.ask('Go back to the database discussion', 'Sure. Bob has no date.');
@@ -124,10 +124,10 @@ describe('natural-language references', () => {
 });
 
 describe('context is not sent when it is not needed', () => {
-  it('a new topic carries no selection and no history', () => {
+  it('a new topic carries no selection and only the last exchange', () => {
     const t = chat(); t.highlight(DB); t.ask('Explain this');
     const r = t.ask('How do I install Kubernetes on Ubuntu?');
-    expect(r.targets).toEqual([]); expect(r.history).toEqual([]);
+    expect(r.targets).toEqual([]); expect(r.history).toHaveLength(2); expect(r.history[0].content).toBe('Explain this');
   });
   it('a short follow-up keeps the last exchange', () => {
     const t = chat(); t.ask('What is Redis?', 'An in-memory store.');
@@ -161,5 +161,33 @@ describe('isolation', () => {
   it('a different chat starts with its own empty list', () => {
     const one = chat(); one.highlight(DB); const two = chat();
     expect(two.c.selections).toHaveLength(0); expect(two.ask('what did I highlight?').answer).toContain('not highlighted anything');
+  });
+});
+
+describe('regression: terse follow-ups after a highlight', () => {
+  const FIVE = 'Answer these five questions. Question 1 What is the difference between these two \u2014';
+  it('fragments keep the last exchanges and do not re-attach an unrelated highlight', () => {
+    const t = chat(); t.highlight(FIVE);
+    t.ask('hello', 'Hello'); t.ask('just give the answer', '1. ...');
+    t.ask('give me a code of hello world in visual basic language', 'Module HelloWorld ...');
+    for (const q of ['what of python', 'what of in c#', 'programme in c#', 'i meant just in a simple c++ hello world lang']) {
+      const r = t.ask(q, 'code');
+      expect(r.targets, q).toEqual([]);            // the five-questions highlight is not sent
+      expect(r.history.length, q).toBeGreaterThan(0); // but the last exchange is
+    }
+  });
+  it('earlier discussion only re-links a highlight when the user goes back to it', () => {
+    const t = chat(); t.highlight(DB); t.ask('explain this', 'It lists three users in a database table.');
+    expect(t.ask('give me a hello world in python').targets).toEqual([]);
+    expect(t.ask('go back to the database discussion').targets).toHaveLength(1);
+  });
+});
+
+describe('regression: a plain typed chat with no highlight', () => {
+  it('every message keeps the last exchanges, even a longer one with no pronoun', () => {
+    const t = chat(); t.ask('give me hello world in c#', 'code');
+    for (const q of ['what of python', 'programme in c# with a loop and user input', 'how do I install kubernetes on ubuntu']) {
+      const r = t.ask(q, 'ok'); expect(r.targets).toEqual([]); expect(r.history.length, q).toBeGreaterThan(0);
+    }
   });
 });

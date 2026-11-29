@@ -58,7 +58,14 @@ svg.fill { fill: currentColor; stroke: none; }
 .brand { gap: 8px; }
 .word { font-size: 14px; letter-spacing: -.01em; }
 .brand::after { content: "AI assistant"; margin-left: 2px; color: var(--mute); font-size: 10px; font-weight: 400; }
-.brand { display: flex; align-items: center; gap: 6px; }
+.brand { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.brand::after { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.beta { flex: none; padding: 1px 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--mute); font: 600 9.5px var(--display); letter-spacing: .06em; text-transform: uppercase; line-height: 1.5; }
+.beta-note { margin: 8px 0 10px; color: var(--mute); font-size: 11px; line-height: 1.45; }
+.beta-note strong { color: var(--ink); font-weight: 600; }
+button.link-btn { padding: 0; border: 0; background: none; color: var(--mute); font: inherit; text-decoration: underline; cursor: pointer; }
+button.link-btn:hover { color: var(--ink); }
+button.link-btn.policy { align-self: center; margin-right: 4px; font-size: 11px; white-space: nowrap; }
 .mark { width: 16px; height: 16px; filter: var(--mark-filter); }
 .word { font: 600 14px var(--display); letter-spacing: .02em; }
 .tools, .meta-tools { display: flex; gap: 2px; -webkit-app-region: no-drag; }

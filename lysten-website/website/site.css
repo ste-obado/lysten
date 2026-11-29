@@ -115,3 +115,9 @@ form.form { display:grid; gap:16px; margin-top:22px; max-width:620px; }
 article.legal h2 { scroll-margin-top:16px; }
 @media (max-width:560px) { .toc ul { columns:1; } .hero { padding-top:36px; } .hero img.logo-full { height:64px; } nav .links { gap:14px; } }
 @media print { nav, footer, .toc { display:none; } }
+
+/* Beta tag */
+.beta { display:inline-block; vertical-align:middle; margin-left:2px; padding:2px 7px; border:1px solid currentColor; border-radius:999px; font-size:10.5px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; line-height:1.4; color:var(--text-2); }
+h1 .beta { font-size:12px; margin-left:8px; position:relative; top:-3px; }
+.beta-note { margin-top:6px; max-width:560px; }
+

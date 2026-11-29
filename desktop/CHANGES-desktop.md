@@ -19,3 +19,14 @@ Main process
 Plan window (backend-v4)
 - Buttons say what will happen (Pay / Renew / Upgrade / Switch later) from GET /payments/quote; refused plans are greyed with the reason.
 - Shows the plan running now and the scheduled one; payment history shows Started / Renewed / Upgraded / Scheduled / Refunded.
+
+Consistency, beta tag and policy links
+- Chat memory (card/src/context.js, backend app/actions.py): short follow-ups ("what of python", "i meant X", "programme in c#") keep the last
+  exchanges; an old highlight no longer re-attaches itself to unrelated messages; screenshots with no readable text are real highlights;
+  a linked chat (after 8 exchanges) keeps the carried exchanges for its first messages; every message sends at least the last exchange.
+- A "Beta" tag in the card header, the main window sidebar and the sign-in screen, plus a short beta note on the card's welcome screen.
+- Privacy Policy and Terms links: card footer ("Policy"), the card's welcome note, the main window sidebar and the sign-in screen.
+  They open on your website. Set `siteUrl` in config.json (for example "https://lysten.example.com"). https only (http for localhost).
+  Empty = the links say "not set up yet". The page names are fixed in the app (lib/legal.js), so nothing else can be opened.
+- Tests: `npm test` in desktop/card (70).
+

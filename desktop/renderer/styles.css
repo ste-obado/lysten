@@ -119,3 +119,12 @@ select { width: auto; }
 @media (max-width: 760px) { #shell { grid-template-columns: 148px minmax(0, 1fr); } .page { padding: 16px 18px 28px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 .plan .meta.warn { color: var(--danger); }
+
+/* Beta tag and policy links */
+.beta { display: inline-block; flex: none; margin-left: 4px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--mute); font: 600 10px var(--display); letter-spacing: .06em; text-transform: uppercase; line-height: 1.5; vertical-align: middle; }
+h1 .beta { position: relative; top: -2px; }
+button.link { padding: 0; border: 0; background: none; color: var(--mute); font: inherit; text-decoration: underline; cursor: pointer; }
+button.link:hover { color: var(--ink); }
+.legal-links { margin-top: 8px; color: var(--mute); font-size: 11.5px; }
+.legal-line { line-height: 1.5; }
+

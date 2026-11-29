@@ -57,25 +57,27 @@ const STOP = new Set(`the a an and or but if then than so to of in on at by for 
   english french spanish german swahili kiswahili arabic hindi chinese japanese portuguese italian russian korean`
   .split(/\s+/).filter(Boolean));
 
-const tokens = (s) => (String(s || '').toLowerCase().match(/[\p{L}\p{N}_]{3,}/gu) || []).filter((w) => !STOP.has(w) && !/^\d+$/.test(w));
+const tokens = (s) => (String(s || '').toLowerCase().match(/c\+\+|c#|f#|\.net|[\p{L}\p{N}_]{3,}/gu) || []).filter((w) => !STOP.has(w) && !/^\d+$/.test(w));
 
-function keywordsOf(sel, messages) {
+function keywordsOf(sel, messages, useDiscussion = false) {
   const bag = new Map();
   const add = (s, weight) => tokens(s).forEach((w) => bag.set(w, Math.max(bag.get(w) || 0, weight)));
   add(sel.text, 1); add(sel.label, 1.5);
-  // The discussion about it counts too: "go back to the database discussion" works even if the output never says "database".
-  messages.forEach((m) => { if (!m.local && Array.isArray(m.sel) && m.sel.includes(sel.id)) add(String(m.content || '').slice(0, 500), 1); });
+  // The discussion about it counts only when the user is going back to it ("go back to the database discussion").
+  // Otherwise a chat that drifted to "hello world" would keep matching the old highlight on every later message.
+  if (useDiscussion) messages.forEach((m) => { if (!m.local && Array.isArray(m.sel) && m.sel.includes(sel.id)) add(String(m.content || '').slice(0, 500), 1); });
   return bag;
 }
 
 // ---------- the list ----------
 export function addSelection(list, { text, source = 'selection' }, now = Date.now()) {
   const t = String(text || '').trim();
-  if (!t) return { list, sel: null, added: false };
-  const same = list.find((s) => norm(s.text) === norm(t));
+  const imageOnly = !t && source === 'screen'; // a screenshot the OCR could not read is still something the user captured
+  if (!t && !imageOnly) return { list, sel: null, added: false };
+  const same = t ? list.find((s) => norm(s.text) === norm(t)) : null;
   if (same) return { list, sel: same, added: false }; // highlighting the same thing again just makes it active again
   const kind = kindOf(t);
-  const sel = { id: `s${now.toString(36)}${Math.random().toString(36).slice(2, 5)}`, text: t.slice(0, SEL_KEEP), kind, label: labelOf(t, kind), source, at: now };
+  const sel = { id: `s${now.toString(36)}${Math.random().toString(36).slice(2, 5)}`, text: t.slice(0, SEL_KEEP), kind, label: imageOnly ? 'Screenshot' : labelOf(t, kind), source, at: now };
   return { list: [...list, sel].slice(-SEL_CAP), sel, added: true };
 }
 
@@ -90,13 +92,15 @@ export function selTag(list, ids = []) {
 const ORD_WORDS = [[/\b(first|1st|earliest|original|oldest)\b/, 0], [/\b(second|2nd)\b/, 1], [/\b(third|3rd)\b/, 2], [/\b(fourth|4th)\b/, 3], [/\b(fifth|5th)\b/, 4]];
 const NEWEST = /\b(last one|latest|newest|most recent|the last|current|latest one)\b/;
 const BEFORE = /\b(previous|previously|prior|earlier|before (this|that|it|the)|the one before|one before|last time|older)\b/;
-const COMPARE = /\b(compare|comparison|compared|difference|differences|differ|differs|versus|vs|both|similar|similarities|similarity|contrast|together|relate|relation|connect)\b|\bbetween\b/;
+const COMPARE = /\b(compare|comparison|compared|difference|differences|differ|differs|different|differently|versus|vs|both|similar|similarities|similarity|contrast|together|relate|relation|connect)\b|\bbetween\b/;
 const ALL_WORDS = /\b(all|every|everything|each|list|selections|highlights)\b/;
 const ACTION = /\b(explain|summari[sz]e|compare|translate|fix|rewrite|debug|why|how|simplify|define|check|analy[sz]e|difference|improve|shorten|solve|optimi[sz]e|convert|describe)\b/;
 const HIGHLIGHT_Q = /\b(what|which)\b[^?]*\b(highlight|select|captur|cop)\w*|\b(show|list|tell me|remind me|bring up|read back|give me back|repeat)\b[^?]*\b(highlight\w*|selections?|selected)\b|\bwhat('?s| is| was) (highlighted|selected)\b/;
 const PRONOUN = /\b(this|that|these|those|it|its|the selection|selected|highlighted|above|here)\b|\bthe (text|code|error|output|snippet|query|table|result|screenshot)\b/;
-const FOLLOW_START = /^(and|but|so|also|then|why|how come|what about|how about|what does (that|it|this)|can you|could you|please|more|continue|go on|elaborate|again|ok|okay|thanks?|now|next|same|shorter|longer|simpler|in (a )?(table|list|bullets?)|make (it|that|this)|give me (an )?(example|more)|show me)\b/;
+const FOLLOW_START = /^(i meant|i mean|what of|what if|instead|actually|no|not that|try|use|in [a-z+#.]+|and|but|so|also|then|why|how come|what about|how about|what does (that|it|this)|can you|could you|please|more|continue|go on|elaborate|again|ok|okay|thanks?|now|next|same|shorter|longer|simpler|in (a )?(table|list|bullets?)|make (it|that|this)|give me (an )?(example|more)|show me)\b/;
 const FOLLOW_PRON = /\b(it|its|that|this|those|these|them|they|there|above|same|again|former|latter)\b/;
+const GO_BACK = /\b(go back|back to|earlier|discussion|discussed|talked|we said|you said|you told|before)\b/;
+const SHOT_Q = /\b(screenshot|screen|image|picture|photo|chart|graph|diagram|table|figure|slide|page)\b|\b(question|exercise|problem|part|step|item|number|no\.?|q)\s*#?\d+\b/;
 const KIND_WORDS = [[/\b(errors?|exceptions?|tracebacks?|stack ?traces?)\b/, 'error'], [/\b(code|snippet|function|query|command|script)\b/, 'code']];
 
 function indexSet(q, n, activeIdx) {
@@ -118,10 +122,11 @@ function previousOfKind(list, kind, activeIdx, wantEarlier) {
 }
 
 function topicMatches(q, list, messages) {
+  const useDiscussion = GO_BACK.test(q);
   const qt = new Set(tokens(q));
   if (!qt.size) return [];
   return list.map((s, i) => {
-    const bag = keywordsOf(s, messages);
+    const bag = keywordsOf(s, messages, useDiscussion);
     let score = 0;
     qt.forEach((w) => { if (bag.has(w)) score += bag.get(w); });
     return { i, score };
@@ -144,6 +149,7 @@ function localAnswer(q, list, activeIdx, idxs) {
   const out = [];
   for (const i of picks) {
     if (i < 0 || i >= n) { out.push('There is nothing highlighted before this one.'); continue; }
+    if (!list[i].text) { out.push(`Selection ${i + 1} of ${n} is a screenshot with no readable text.`); continue; }
     out.push(`${picks.length > 1 || n > 1 ? `Selection ${i + 1} of ${n} (${ordinalName(i, n)}, ${KIND_NAME[list[i].kind]}):\n\n` : 'You highlighted:\n\n'}${fence(list[i].text)}`);
   }
   return out.join('\n\n');
@@ -195,6 +201,9 @@ export function resolve(question, { selections = [], activeId = null, focusId = 
     if (topical.length) { picked = [topical[0].i]; reason = 'topic'; }
   }
 
+  // 4b. "question 3", "the chart": the newest highlight is a screenshot and the message points at what is in it.
+  if (!picked.length && n && selections[activeIdx].source === 'screen' && SHOT_Q.test(q)) { picked = [activeIdx]; reason = 'screen-ref'; }
+
   // 5. "this", "it", "the selection": the one being talked about (the newest highlight resets that to itself).
   if (!picked.length && n && PRONOUN.test(q)) {
     picked = [focusIdx >= 0 ? focusIdx : activeIdx]; reason = focusIdx >= 0 ? 'pronoun-focus' : 'pronoun-active';
@@ -207,7 +216,8 @@ export function resolve(question, { selections = [], activeId = null, focusId = 
   }
 
   const targets = picked.map((i) => selections[i]).filter(Boolean);
-  const followUp = targets.length > 0 || (words <= 14 && (FOLLOW_START.test(q) || FOLLOW_PRON.test(q)));
+  // A short message inside a running chat is a follow-up even with no "it" or "that" in it ("what of python", "programme in c#").
+  const followUp = targets.length > 0 || (words <= 14 && (FOLLOW_START.test(q) || FOLLOW_PRON.test(q))) || (real.length > 0 && words <= 4);
 
   // Which earlier messages go along. A new, unrelated question sends none.
   let history = [];
@@ -216,16 +226,27 @@ export function resolve(question, { selections = [], activeId = null, focusId = 
     const ids = new Set(targets.map((t) => t.id));
     const lastUser = [...real].reverse().find((m) => m.role === 'user');
     const sameTopic = !!(lastUser && Array.isArray(lastUser.sel) && lastUser.sel.some((id) => ids.has(id)));
-    if (sameTopic || !real.length) history = real.slice(-HISTORY_MAX);
+    // Nothing of this chat's own yet (a new chat, or a linked chat that only has the carried exchanges): send what there is.
+    if (sameTopic || !real.some((m) => !m.carry)) history = real.slice(-HISTORY_MAX);
     else {
       returning = true; // back to something discussed earlier: send what was said about it, not whatever came last
       const pairs = [];
       for (let i = 0; i < real.length - 1; i++) {
         if (real[i].role === 'user' && real[i + 1].role === 'assistant' && Array.isArray(real[i].sel) && real[i].sel.some((id) => ids.has(id))) pairs.push(real[i], real[i + 1]);
       }
-      history = pairs.slice(-HISTORY_MAX);
+      // A highlight nobody has discussed yet has no earlier exchanges of its own. If the message reads as a follow-up
+      // ("and this one?"), keep the last exchange so the model knows what "this one" is being compared with.
+      const fragment = (words <= 14 && (FOLLOW_START.test(q) || FOLLOW_PRON.test(q))) || words <= 4;
+      history = pairs.length ? pairs.slice(-HISTORY_MAX) : (fragment ? real.slice(-2) : []);
     }
-  } else if (followUp) history = real.slice(-HISTORY_MAX);
+  } else if (followUp || (n === 0 && real.length > 0)) {
+    // A follow-up, or a chat with no highlight (a plain conversation): keep the last two exchanges.
+    history = real.slice(-HISTORY_MAX);
+  } else {
+    // Looks like a new topic. Keep the last exchange anyway: dropping everything is what made replies feel unrelated
+    // ("programme in c# with a loop" lost the hello-world talk). One exchange is cheap and the model ignores what does not fit.
+    history = real.slice(-2);
+  }
 
   return { intent: 'ask', targets, history: history.map(({ role, content }) => ({ role, content })), followUp, returning, reason };
 }

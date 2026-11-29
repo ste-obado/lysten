@@ -17,6 +17,6 @@ contextBridge.exposeInMainWorld('lysten', {
   custom: { list: invoke('custom:list'), save: invoke('custom:save'), remove: invoke('custom:delete') },
   settings: { get: invoke('settings:get'), pull: invoke('settings:pull'), set: invoke('settings:set') },
   payments: invoke('payments:history'),
-  revision: invoke('revision'), openExternal: invoke('open:external'), captureScreen: invoke('screen:capture'),
+  revision: invoke('revision'), openExternal: invoke('open:external'), openLegal: invoke('legal:open'), captureScreen: invoke('screen:capture'),
   on: (ch, cb) => { if (EVENTS.includes(ch)) ipcRenderer.on(ch, (_e, p) => cb(p)); },
 });

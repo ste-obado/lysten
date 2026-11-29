@@ -110,8 +110,8 @@ describe('selection memory (through the card)', () => {
     let r = await ask('Explain this'); expect(r.text).toBe(DB);
     await finish(r.id, 'This database output lists two users and Bob has no date.');
 
-    r = await ask('What is a Docker volume?'); // unrelated: no highlight, no old messages
-    expect(r.text).toBe(''); expect(r.history).toEqual([]); expect(r.source).toBe('typed');
+    r = await ask('What is a Docker volume?'); // unrelated: no highlight, only the last exchange
+    expect(r.text).toBe(''); expect(r.history).toHaveLength(2); expect(r.source).toBe('typed');
     await finish(r.id, 'A volume keeps container data.');
 
     r = await ask('Go back to the database discussion'); // the database output and what was said about it

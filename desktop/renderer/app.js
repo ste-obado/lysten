@@ -21,6 +21,13 @@ const LANGS = ['English', 'Kiswahili', 'French', 'Spanish', 'German', 'Arabic', 
 const TABS = ['history', 'mine', 'plan', 'profile', 'dev'];
 let customs = [];
 
+// ---------- policy links (Privacy Policy, Terms) ----------
+document.querySelectorAll('[data-legal]').forEach((b) => b.addEventListener('click', async () => {
+  let ok = false;
+  try { ok = await L.openLegal(b.dataset.legal); } catch { ok = false; }
+  if (!ok) flash(b, 'Not set up yet'); // siteUrl is missing in config.json
+}));
+
 // ---------- navigation ----------
 function show(tab) {
   if (!TABS.includes(tab)) tab = 'history';

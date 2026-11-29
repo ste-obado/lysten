@@ -1,5 +1,6 @@
 {
   "apiUrl": "https://api.your-domain.com",
+  "siteUrl": "https://your-website.com",
   "supabaseUrl": "https://YOUR-PROJECT.supabase.co",
   "supabaseAnonKey": "YOUR-ANON-KEY",
   "requireLogin": true,
