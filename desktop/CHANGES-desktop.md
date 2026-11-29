@@ -28,5 +28,8 @@ Consistency, beta tag and policy links
 - Privacy Policy and Terms links: card footer ("Policy"), the card's welcome note, the main window sidebar and the sign-in screen.
   They open on your website. Set `siteUrl` in config.json (for example "https://lysten.example.com"). https only (http for localhost).
   Empty = the links say "not set up yet". The page names are fixed in the app (lib/legal.js), so nothing else can be opened.
-- Tests: `npm test` in desktop/card (70).
+- Picking a highlight or screenshot yourself (the "2/3" list): the picked one answers "this", "it" and bare requests; unrelated and fragment
+  messages still leave it out. The newest screenshot keeps its image when picked again. An older screenshot with no readable text cannot be
+  read again (the app keeps only the newest image, and a new text highlight clears it), so the card says so instead of sending nothing.
+- Tests: `npm test` in desktop/card (74).
 

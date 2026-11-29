@@ -5,6 +5,7 @@ import { addSelection, resolve, selTag, selectionPayload } from './context.js';
 const L = window.lysten;
 const chatRecord = (ch) => ({ id: ch.id, created: ch.created, title: ch.title, source: ch.source, parentId: ch.parentId, turns: ch.turns, cap: CHAT_CAP,
   full: ch.full, messages: ch.messages, selections: ch.selections, activeSel: ch.activeSel, focusSel: ch.focusSel });
+const NO_IMAGE = 'That screenshot had no readable text, and its image is not available any more. Press Ctrl+Shift+S to capture it again.';
 const EMPTY = { text: '', source: 'typed', confidence: 0, preview: null, copyFailed: false, manual: false };
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 
@@ -60,6 +61,7 @@ export function useCard() {
   // Refs hold what the long-lived event handlers need to read without going stale.
   const ctxRef = useRef(ctx); const busyRef = useRef(false); const langRef = useRef('English');
   const pinnedRef = useRef(false);
+  const liveShot = useRef(null); // the newest screenshot of this session: { selId, confidence, preview }. Only its image can be sent again.
   const seq = useRef(0); const runRef = useRef(null); const lastRun = useRef(null);
   const chat = useRef(freshChat()); // the conversation the card is showing
   // Used for pasted text only; typed questions pick their own context (see context.js).
@@ -72,6 +74,7 @@ export function useCard() {
     const r = addSelection(ch.selections, c);
     if (!r.sel) return c;
     ch.selections = r.list; ch.activeSel = r.sel.id; ch.focusSel = r.sel.id; syncSels();
+    if (c.source === 'screen') liveShot.current = { selId: r.sel.id, confidence: c.confidence, preview: c.preview };
     return { ...c, selId: r.sel.id };
   };
   const rollNeeded = () => { const c = chat.current; return c.turns > 0 && (c.full || Date.now() - c.last > IDLE_MS); };
@@ -110,6 +113,7 @@ export function useCard() {
     clearUndoTimer();
     if (busyRef.current && runRef.current) L.cancel(runRef.current.id);
     runRef.current = null; lastRun.current = null;
+    if (next.source !== 'screen') liveShot.current = null; // a new text highlight clears the stored screenshot image (main.js), so no screenshot is live any more
     const prev = ctxRef.current;
     const c = chat.current;
     if (rollNeeded()) startChat(c.full ? c : null);          // full -> a linked chat; idle -> a fresh one
@@ -160,6 +164,7 @@ export function useCard() {
       if (ch.selections.length) {
         const onlyActive = res.targets.length === 1 && res.targets[0].id === ch.activeSel; // the screenshot itself only belongs to the active one
         plan = { ...plan, text: selectionPayload(res.targets, ch.selections), visual: plan.visual && onlyActive };
+        if (res.targets.length && !plan.visual && res.targets.every((t) => !t.text.trim())) { answerLocally(id, plan.label, { ...res, answer: NO_IMAGE }); return; }
       }
     }
     const visual = isChat ? plan.visual : !!opts.visual;
@@ -354,8 +359,12 @@ export function useCard() {
     const ch = chat.current; const sel = ch.selections.find((x) => x.id === id);
     if (!sel) return;
     ch.activeSel = id; ch.focusSel = id;
-    const next = { ...EMPTY, text: sel.text, source: 'resumed', selId: id }; // 'resumed': Replace and screenshot analysis belong to the live highlight only
+    // 'resumed': Replace and screenshot analysis belong to the live highlight only. The newest screenshot is still live: it keeps its image.
+    const live = liveShot.current && liveShot.current.selId === id;
+    const next = live ? { ...EMPTY, text: sel.text, source: 'screen', confidence: liveShot.current.confidence, preview: liveShot.current.preview, selId: id }
+      : { ...EMPTY, text: sel.text, source: 'resumed', selId: id };
     ctxRef.current = next; setCtx(next);
+    setNotice(!live && !sel.text.trim() ? { kind: 'info', text: NO_IMAGE } : null);
     if (ch.turns > 0) {
       const text = `Now using: ${sel.label}`.slice(0, 100);
       ch.messages.push({ role: 'divider', text }); setThread((t) => [...t, { key: `d${++seq.current}`, kind: 'divider', text }]);
