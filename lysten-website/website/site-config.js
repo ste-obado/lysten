@@ -8,7 +8,7 @@ window.LYSTEN = {
   files: { win: "Lysten-Setup.exe", appimage: "Lysten.AppImage", deb: "lysten_amd64.deb" },
 
   // A support address someone reads. Used for the footer, the privacy pages and as the form's fallback.
-  supportEmail: "",
+  supportEmail: "", // Pending: "support@lysten" is not a complete, routable email address yet.
 
   // Contact form delivery. Paste a form-service endpoint (for example a Formspree URL such as
   // "https://formspree.io/f/xxxxxxxx") and the form is sent from the page. Leave empty to open the visitor's

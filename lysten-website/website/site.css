@@ -121,3 +121,18 @@ article.legal h2 { scroll-margin-top:16px; }
 h1 .beta { font-size:12px; margin-left:8px; position:relative; top:-3px; }
 .beta-note { margin-top:6px; max-width:560px; }
 
+
+
+/* Cookie consent */
+.cookie-banner { position:fixed; z-index:1000; left:20px; right:20px; bottom:20px; max-width:980px; margin:auto; padding:18px 20px; display:flex; align-items:center; justify-content:space-between; gap:22px; border:1px solid var(--border-strong); border-radius:16px; background:var(--bg); color:var(--text); box-shadow:0 12px 45px rgba(0,0,0,.18); }
+.cookie-banner[hidden], .cookie-backdrop[hidden] { display:none !important; }
+.cookie-copy { max-width:580px; } .cookie-copy p { margin:4px 0; color:var(--text-2); font-size:14px; } .cookie-copy a { font-size:13px; }
+.cookie-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.cookie-backdrop { position:fixed; z-index:1001; inset:0; background:rgba(0,0,0,.55); display:grid; place-items:center; padding:20px; }
+.cookie-panel { position:relative; width:min(100%,560px); max-height:90vh; overflow:auto; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:16px; padding:26px; }
+.cookie-panel h2 { margin:0 35px 8px 0; } .cookie-panel>p,.cookie-option p { color:var(--text-2); font-size:14px; margin:4px 0 0; }
+.cookie-option { display:flex; justify-content:space-between; align-items:center; gap:16px; padding:16px 0; border-top:1px solid var(--border); }
+.cookie-option input { width:20px; height:20px; accent-color:var(--text); }
+.always-on { font-size:13px; color:var(--text-2); white-space:nowrap; }
+.cookie-close { position:absolute; right:18px; top:14px; border:0; background:transparent; color:var(--text); font-size:27px; cursor:pointer; }
+@media(max-width:680px) { .cookie-banner { left:10px; right:10px; bottom:10px; display:block; } .cookie-actions { margin-top:12px; } .cookie-actions .btn { flex:1; justify-content:center; } }

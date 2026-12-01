@@ -112,4 +112,33 @@
       say("error", "The contact form is not switched on yet. Please check back soon.");
     }
   });
+
+  // ---- privacy choices (stored in localStorage; no tracking cookies or trackers are installed)
+  const banner = $("#cookieBanner"), backdrop = $("#cookieBackdrop");
+  const consentKey = "lysten_site_privacy_preferences_v1";
+  const readConsent = () => { try { return JSON.parse(localStorage.getItem(consentKey) || "null"); } catch (_) { return null; } };
+  const showBanner = () => { if (banner && !readConsent()) banner.hidden = false; };
+  const saveConsent = (analytics, marketing) => {
+    const value = { essential: true, analytics: !!analytics, marketing: !!marketing, savedAt: new Date().toISOString() };
+    localStorage.setItem(consentKey, JSON.stringify(value));
+    if (banner) banner.hidden = true;
+    if (backdrop) backdrop.hidden = true;
+  };
+  if (banner && backdrop) {
+    showBanner();
+    $("#cookieAccept").addEventListener("click", () => saveConsent(true, true));
+    $("#cookieReject").addEventListener("click", () => saveConsent(false, false));
+    const openPreferences = () => {
+      const current = readConsent() || {};
+      $("#analyticsConsent").checked = !!current.analytics;
+      $("#marketingConsent").checked = !!current.marketing;
+      backdrop.hidden = false;
+      $("#cookieClose").focus();
+    };
+    $("#cookieManage").addEventListener("click", openPreferences);
+    $("#cookieSave").addEventListener("click", () => saveConsent($("#analyticsConsent").checked, $("#marketingConsent").checked));
+    $("#cookieClose").addEventListener("click", () => { backdrop.hidden = true; });
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) backdrop.hidden = true; });
+    $$("[data-cookie-settings]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); openPreferences(); }));
+  }
 })();

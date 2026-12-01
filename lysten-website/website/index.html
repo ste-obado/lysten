@@ -92,9 +92,34 @@
 </section>
 <footer>
   <span>&copy; Lysten. AI can be wrong: check what matters.</span>
-  <span><a href="privacy.html">Privacy</a> &nbsp; <a href="terms.html">Terms</a> &nbsp; <a href="contact.html">Contact</a> &nbsp; <a data-mailto hidden></a></span>
+  <span><a href="privacy.html">Privacy</a> &nbsp; <a href="terms.html">Terms</a> &nbsp; <a href="contact.html">Contact</a> &nbsp; <a data-mailto hidden></a> &nbsp; <a href="#" data-cookie-settings>Cookie preferences</a></span>
 </footer>
 </div>
+
+<div class="cookie-banner" id="cookieBanner" role="dialog" aria-labelledby="cookieTitle" aria-describedby="cookieDescription" hidden>
+  <div class="cookie-copy">
+    <strong id="cookieTitle">Your privacy matters</strong>
+    <p id="cookieDescription">Lysten's website does not currently use analytics or advertising trackers. We store your privacy choice in this browser so we do not ask you again on every visit.</p>
+    <a href="privacy.html#cookies">Read our cookie information</a>
+  </div>
+  <div class="cookie-actions">
+    <button class="btn small" type="button" id="cookieReject">Reject optional</button>
+    <button class="btn small" type="button" id="cookieManage">Preferences</button>
+    <button class="btn primary small" type="button" id="cookieAccept">Accept all</button>
+  </div>
+</div>
+<div class="cookie-backdrop" id="cookieBackdrop" hidden>
+  <section class="cookie-panel" role="dialog" aria-modal="true" aria-labelledby="cookiePanelTitle">
+    <button class="cookie-close" type="button" id="cookieClose" aria-label="Close preferences">×</button>
+    <h2 id="cookiePanelTitle">Privacy preferences</h2>
+    <p>Choose whether optional website technologies may be used. Essential storage is needed to remember your choice and keep the site working.</p>
+    <div class="cookie-option"><div><strong>Essential</strong><p>Remembers your privacy choice. Always active.</p></div><span class="always-on">Always on</span></div>
+    <label class="cookie-option"><div><strong>Analytics</strong><p>Helps us understand how visitors use the website. Currently not enabled.</p></div><input type="checkbox" id="analyticsConsent"></label>
+    <label class="cookie-option"><div><strong>Marketing</strong><p>Would allow advertising or marketing measurement technologies. Currently not enabled.</p></div><input type="checkbox" id="marketingConsent"></label>
+    <div class="cookie-actions"><button class="btn" type="button" id="cookieSave">Save preferences</button></div>
+  </section>
+</div>
+
 <script src="site-config.js"></script>
 <script src="site.js"></script>
 </body>
