@@ -501,6 +501,28 @@ def test_ready_endpoint():
     assert client.get("/ready").json() == {"ok": True}
 
 
+def test_keepalive_reads_supabase_and_reports_failure(monkeypatch):
+    calls = []
+
+    async def ok():
+        calls.append(1)
+        return True
+
+    monkeypatch.setattr(main.db, "ping", ok)
+    assert client.get("/keepalive").json() == {"ok": True} and calls == [1]
+
+    async def down():
+        raise RuntimeError("supabase down")
+
+    monkeypatch.setattr(main.db, "ping", down)
+    r = client.get("/keepalive")
+    assert r.status_code == 503 and r.json() == {"ok": False}
+
+
+def test_keepalive_in_dev_needs_no_supabase():
+    assert client.get("/keepalive").json() == {"ok": True}
+
+
 def test_prod_refuses_to_start_with_missing_settings():
     import asyncio
     saved = {k: getattr(settings, k) for k in ("env", "auth_disabled", "dev_mode", "dev_fake_llm", "redis_url",

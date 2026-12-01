@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from . import account, cache, guard, http, payments
+from . import account, cache, db, guard, http, payments
 from .dev import dev_enabled, router as dev_router
 from .actions import ACTIONS, build_messages, max_tokens_for
 from .auth import current_user, verified_user
@@ -144,6 +144,18 @@ async def ready():
         await kv.ping()
     except Exception:
         log.exception("redis not reachable")
+        return JSONResponse(status_code=503, content={"ok": False})
+    return {"ok": True}
+
+
+@app.get("/keepalive")
+async def keepalive():
+    """Point a free uptime monitor here every 5 to 10 minutes. It keeps this API awake and gives a free Supabase project
+    a real database read, so the project is not paused for inactivity. /ready stays Redis-only."""
+    try:
+        await db.ping()
+    except Exception:
+        log.exception("supabase not reachable")
         return JSONResponse(status_code=503, content={"ok": False})
     return {"ok": True}
 

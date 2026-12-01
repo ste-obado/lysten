@@ -160,3 +160,6 @@ upgrade, schedule and revoke, with the payment reference. Daily quota counters s
 `app/subscription.py` holds the rules (pure, tested). `schema.sql` / migration 004 have the same rules for Supabase;
 `tests/test_sql.py` runs both on the same purchase sequences and checks they agree. `limits.py` has `TIER_RANK`,
 `RENEW_WINDOW_DAYS`.
+
+## Keep-alive
+`GET /keepalive` does one tiny read of Supabase (`db.ping`). Point the uptime monitor at it: the API stays awake and a free Supabase project is not paused for inactivity. 503 if Supabase cannot be reached.

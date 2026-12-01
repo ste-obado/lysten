@@ -79,6 +79,16 @@ async def _load_row(uid: str) -> dict:
     return rows[0] if rows else {}
 
 
+async def ping() -> bool:
+    """One tiny read of the profiles table. A free Supabase project is paused after a week of low database activity;
+    a read like this every few minutes counts as activity. Dev (no Supabase) has nothing to wake, so it just says yes."""
+    if not _supabase():
+        return True
+    r = await client().get(f"{settings.supabase_url}/rest/v1/profiles", params={"select": "id", "limit": "1"}, headers=_headers())
+    r.raise_for_status()
+    return True
+
+
 async def _load(uid: str) -> dict:
     return _effective(await _load_row(uid))
 

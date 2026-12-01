@@ -62,7 +62,9 @@ one screenshot action and press Stop mid-answer. In the logs you should see one 
 - Watch the logs for `could not be applied: refund it` (two checkouts raced; the second payment gave nothing).
 
 ## 7. Monitoring and routine
-- Uptime monitor (UptimeRobot) on `https://api.yourdomain.com/ready`.
+- Uptime monitor (UptimeRobot, 5-minute interval) on `https://api.yourdomain.com/keepalive`. It checks the API and also reads Supabase,
+  which keeps a free Supabase project from being paused for inactivity (free projects pause after a week of low database activity).
+  `/ready` is the same check for Redis only. Upgrading Supabase to a paid plan removes the pausing altogether.
 - Set the hard spend limit in the Groq console.
 - Update: upload the new files, then `docker compose --env-file .env.prod up -d --build`.
 - Watch for `many free accounts from one IP` and `answer cut off` warnings in `docker compose logs api`.
