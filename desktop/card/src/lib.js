@@ -13,11 +13,14 @@ export const LABEL = Object.fromEntries([...PRIMARY, ...WRITE, ...WORK, ...SCREE
 export const PASTE_LIMIT = 400; // longer than this is pasted material, not a question (the server allows 500 for a question)
 export const TEXT_MAX = 6000; // the most text the server will work on
 const PASTE_PROMPT = 'The message below was pasted by the user. If it contains a request or questions, do that. Otherwise explain it.';
-const VISUAL_WORDS = /\b(chart|graph|diagram|image|picture|photo|figure|table|screenshot|handwrit\w*|colou?r|circle[ds]?|arrow|drawn|drawing|shown|map)\b/i;
+export const VISUAL_WORDS = /\b(chart|graph|diagram|image|picture|photo|figure|table|screenshot|handwrit\w*|colou?r|circle[ds]?|arrow|drawn|drawing|shown|map)\b/i;
 const clipLabel = (s) => { const t = oneLine(s); return t.length > 120 ? `${t.slice(0, 117)}...` : t; };
 
 // OCR is free but can misread: low confidence, or hardly any text found.
-export const ocrIsWeak = (c) => (c.confidence > 0 && c.confidence < 70) || c.text.trim().length < 15;
+// A screenshot whose OCR confidence is under 90% goes to the vision model with the image: OCR that misses words makes the AI answer
+// the wrong question. (Visual analyses are limited per plan, so the card falls back to the OCR text when that allowance is used up.)
+export const OCR_TRUST = 90;
+export const ocrIsWeak = (c) => c.confidence < OCR_TRUST || c.text.trim().length < 15;
 
 // Typed message plus what is on the card -> what to send.
 //   pasted:  long text typed or pasted into the box. It becomes the text to work on (nothing else is mixed in).
@@ -81,7 +84,7 @@ export function toPlain(md = '') {
 }
 
 export function contextTip(ctx) {
-  if (ctx.source === 'screen' && ctx.confidence && (ctx.confidence < 70 || ctx.text.length < 15)) {
+  if (ctx.source === 'screen' && ctx.confidence && ocrIsWeak(ctx)) {
     return 'The text is hard to read. Use a visual action, or capture a larger, clearer area.';
   }
   if (!ctx.copyFailed) return '';

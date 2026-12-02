@@ -14,7 +14,8 @@ function install() {
     chats: { list: ok([]), save: ok(true), get: ok(null) }, history: { add: ok(true) }, act: vi.fn(async (r) => { acts.push(r); return { ok: true }; }),
     cancel: ok(true), resize: ok(true), hide: ok(true) };
 }
-const shot = (o) => ({ text: '', source: 'screen', confidence: 90, preview: 'data:x', copyFailed: false, manual: false, ...o });
+let shotN = 0;
+const shot = (o) => ({ text: '', source: 'screen', confidence: 90, preview: 'data:x', copyFailed: false, manual: false, shotId: (o && o.source && o.source !== 'screen') ? null : `shot${++shotN}`, ...o });
 async function start(ctx) {
   install(); vi.resetModules(); const { useCard } = await import('./useCard.js');
   hook = renderHook(() => useCard()); await act(async () => {}); await act(async () => { handlers.ctx(ctx); });

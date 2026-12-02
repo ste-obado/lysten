@@ -18,7 +18,8 @@ function installLysten() {
     docSave: vi.fn(async (r) => { docSaves.push(r); return { ok: true, path: 'C:/x/y.pdf' }; }), docShow: ok(true), hide: ok(true),
   };
 }
-const ctxEv = (over) => ({ text: '', source: 'screen', confidence: 90, preview: 'data:x', copyFailed: false, manual: false, ...over });
+let shotN = 0;
+const ctxEv = (over) => ({ text: '', source: 'screen', confidence: 90, preview: 'data:x', copyFailed: false, manual: false, shotId: (over && over.source && over.source !== 'screen') ? null : `shot${++shotN}`, ...over });
 const LONG_OCR = 'Question 1. Explain the difference between TCP and UDP in detail. Question 2. What is DNS?';
 
 let hook;

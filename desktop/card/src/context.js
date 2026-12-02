@@ -13,6 +13,7 @@
 export const SEL_CAP = 12;        // selections kept per conversation; the oldest is dropped beyond this
 const SEL_KEEP = 6000;            // characters kept per selection: the same most the server takes for one request
 export const SEND_MAX = 6000;     // the most text the server accepts for one request
+const HISTORY_CTX = 1500;         // characters of an earlier question's highlight that go back with it
 const HISTORY_MAX = 4;            // messages sent along: the last two exchanges
 
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -41,7 +42,8 @@ function labelOf(text, kind) {
 }
 
 // ---------- words that identify a selection or a question ----------
-const STOP = new Set(`the a an and or but if then than so to of in on at by for with from into onto over under about after before
+const STOP = new Set(`correct incorrect answer answers anser ansr answr anwser option options choice choices question questions quiz true false right wrong best following statement select choose sure really exact exactly saying says mean means read tell give show follow orders please check verify confirm
+  the a an and or but if then than so to of in on at by for with from into onto over under about after before
   is are was were be been being am do does did done has have had having can could should would will shall may might must not no nor
   i me my mine we our us you your yours he him his she her it its they them their this that these those here there what which who whom whose
   when where why how all any both each few more most other some such only own same too very just also again once as up down out off
@@ -101,6 +103,7 @@ const FOLLOW_START = /^(i meant|i mean|what of|what if|instead|actually|no|not t
 const FOLLOW_PRON = /\b(it|its|that|this|those|these|them|they|there|above|same|again|former|latter)\b/;
 const GO_BACK = /\b(go back|back to|earlier|discussion|discussed|talked|we said|you said|you told|before)\b/;
 const SHOT_Q = /\b(screenshot|screen|image|picture|photo|chart|graph|diagram|table|figure|slide|page)\b|\b(question|exercise|problem|part|step|item|number|no\.?|q)\s*#?\d+\b/;
+const CONTINUE = /\b(sure|really|exact|exactly|verify|confirm|double[- ]?check|mistake|wrong|incorrect|correct|answers?|anser|options?|choices?|questions?|quiz|read|reads?|says?|saying|means?|repeat|again)\b/;
 const KIND_WORDS = [[/\b(errors?|exceptions?|tracebacks?|stack ?traces?)\b/, 'error'], [/\b(code|snippet|function|query|command|script)\b/, 'code']];
 
 function indexSet(q, n, activeIdx) {
@@ -198,7 +201,11 @@ export function resolve(question, { selections = [], activeId = null, focusId = 
   // 4. A topic word: "go back to the database discussion", "what about Groq".
   if (!picked.length && n) {
     const topical = topicMatches(q, selections, messages);
-    if (topical.length) { picked = [topical[0].i]; reason = 'topic'; }
+    if (topical.length) {
+      // A word that two highlights share must not pull you off the one you are working on: near-ties go to the focus.
+      const f = focusIdx >= 0 ? topical.find((x) => x.i === focusIdx) : null;
+      picked = [f && f.score >= topical[0].score - 0.5 ? focusIdx : topical[0].i]; reason = 'topic';
+    }
   }
 
   // 4b. "question 3", "the chart": the newest highlight is a screenshot and the message points at what is in it.
@@ -208,6 +215,11 @@ export function resolve(question, { selections = [], activeId = null, focusId = 
   if (!picked.length && n && PRONOUN.test(q)) {
     picked = [focusIdx >= 0 ? focusIdx : activeIdx]; reason = focusIdx >= 0 ? 'pronoun-focus' : 'pronoun-active';
   }
+
+  // 5b. Doubting, checking or re-reading what was just discussed ("are you sure", "give the exact question", "what are the options"):
+  //     the highlight the last question used stays attached.
+  const lastUsed = [...real].reverse().find((m) => m.role === 'user' && !m.carry);
+  if (!picked.length && n && focusIdx >= 0 && lastUsed && Array.isArray(lastUsed.sel) && lastUsed.sel.length && CONTINUE.test(q)) { picked = [focusIdx]; reason = 'continue'; }
 
   // 6. A message with no topic of its own ("explain simply", "give me an example", "translate to French") is about what is
   //    highlighted. So is the first message of a chat: the user highlighted something and then typed.
@@ -248,7 +260,13 @@ export function resolve(question, { selections = [], activeId = null, focusId = 
     history = real.slice(-2);
   }
 
-  return { intent: 'ask', targets, history: history.map(({ role, content }) => ({ role, content })), followUp, returning, reason };
+  const now = new Set(targets.map((t) => t.id));
+  const withContext = ({ role, content, sel }) => {
+    if (role !== 'user' || !Array.isArray(sel) || !sel.length || sel.every((id) => now.has(id))) return { role, content }; // this message carries it already
+    const text = sel.map((id) => selections.find((x) => x.id === id)?.text || '').filter(Boolean).join('\n\n').slice(0, HISTORY_CTX);
+    return { role, content: text ? `Context:\n---\n${text}\n---\n\nQuestion: ${content}` : content };
+  };
+  return { intent: 'ask', targets, history: history.map(withContext), followUp, returning, reason };
 }
 
 // The text sent as context. One selection goes as it is; several go labelled so the model can tell them apart.

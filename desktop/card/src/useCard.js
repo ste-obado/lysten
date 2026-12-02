@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CHAT_CAP, IDLE_MS, LABEL, REPLACE, SIZES, TEXT_MAX, fileRequest, oneLine, planChat, toPlain } from './lib.js';
+import { CHAT_CAP, IDLE_MS, LABEL, REPLACE, SIZES, TEXT_MAX, fileRequest, oneLine, ocrIsWeak, planChat, toPlain, VISUAL_WORDS } from './lib.js';
 import { addSelection, resolve, selTag, selectionPayload } from './context.js';
 
 const L = window.lysten;
@@ -61,7 +61,7 @@ export function useCard() {
   // Refs hold what the long-lived event handlers need to read without going stale.
   const ctxRef = useRef(ctx); const busyRef = useRef(false); const langRef = useRef('English');
   const pinnedRef = useRef(false);
-  const liveShot = useRef(null); // the newest screenshot of this session: { selId, confidence, preview }. Only its image can be sent again.
+  const shotsRef = useRef(new Map()); // selection id -> { shotId, confidence, preview } for screenshots whose image main.js still holds (RAM, this session)
   const seq = useRef(0); const runRef = useRef(null); const lastRun = useRef(null);
   const chat = useRef(freshChat()); // the conversation the card is showing
   // Used for pasted text only; typed questions pick their own context (see context.js).
@@ -74,7 +74,7 @@ export function useCard() {
     const r = addSelection(ch.selections, c);
     if (!r.sel) return c;
     ch.selections = r.list; ch.activeSel = r.sel.id; ch.focusSel = r.sel.id; syncSels();
-    if (c.source === 'screen') liveShot.current = { selId: r.sel.id, confidence: c.confidence, preview: c.preview };
+    if (c.source === 'screen' && c.shotId) shotsRef.current.set(r.sel.id, { shotId: c.shotId, confidence: c.confidence, preview: c.preview });
     return { ...c, selId: r.sel.id };
   };
   const rollNeeded = () => { const c = chat.current; return c.turns > 0 && (c.full || Date.now() - c.last > IDLE_MS); };
@@ -113,7 +113,6 @@ export function useCard() {
     clearUndoTimer();
     if (busyRef.current && runRef.current) L.cancel(runRef.current.id);
     runRef.current = null; lastRun.current = null;
-    if (next.source !== 'screen') liveShot.current = null; // a new text highlight clears the stored screenshot image (main.js), so no screenshot is live any more
     const prev = ctxRef.current;
     const c = chat.current;
     if (rollNeeded()) startChat(c.full ? c : null);          // full -> a linked chat; idle -> a fresh one
@@ -154,7 +153,8 @@ export function useCard() {
       if ((c.text.trim() || c.source === 'screen') && !chat.current.selections.length) { c = registerSelection(c); ctxRef.current = c; setCtx(c); }
     }
     let plan = isChat ? planChat(c, opts.instruction || '') : null; // how a typed message is sent (see lib.js)
-    let res = null;
+    let res = null; let visualShot = null; let autoVisual = false;
+    if (opts.forceText && plan) plan = { ...plan, visual: false };
     if (isChat && !plan.pasted) {
       // Which highlight(s) is this about, and which earlier messages are worth sending? (context.js)
       const ch = chat.current;
@@ -162,8 +162,14 @@ export function useCard() {
       if (res.intent === 'local') { answerLocally(id, plan.label, res); return; }
       if (res.targets.length) ch.focusSel = res.targets[res.targets.length - 1].id;
       if (ch.selections.length) {
-        const onlyActive = res.targets.length === 1 && res.targets[0].id === ch.activeSel; // the screenshot itself only belongs to the active one
-        plan = { ...plan, text: selectionPayload(res.targets, ch.selections), visual: plan.visual && onlyActive };
+        // One screenshot picked: send its image when OCR is under 90% or the question is about the picture itself. Any screenshot
+        // main.js still remembers works, not only the newest one. Several picked at once go as text.
+        const only = res.targets.length === 1 ? res.targets[0] : null;
+        const sh = only ? shotsRef.current.get(only.id) : null;
+        const weak = !!sh && ocrIsWeak({ text: only.text, confidence: sh.confidence });
+        const asked = !!sh && VISUAL_WORDS.test(plan.instruction);
+        if (sh && (weak || asked) && !opts.forceText) { visualShot = sh; autoVisual = weak && !asked && only.text.trim().length >= 15; }
+        plan = { ...plan, text: selectionPayload(res.targets, ch.selections), visual: !!visualShot };
         if (res.targets.length && !plan.visual && res.targets.every((t) => !t.text.trim())) { answerLocally(id, plan.label, { ...res, answer: NO_IMAGE }); return; }
       }
     }
@@ -183,8 +189,8 @@ export function useCard() {
       chat.current.source = c.text.slice(0, 300);
     }
     lastRun.current = { action, opts, pushed: false };
-    runRef.current = { id, action, source, label, text: '', input: isChat ? opts.instruction : c.text, file, sel: selIds };
-    setNotice(plan && plan.cut ? { kind: 'info', text: `Only the first ${TEXT_MAX} characters were used.` } : null);
+    runRef.current = { id, action, source, label, text: '', input: isChat ? opts.instruction : c.text, file, sel: selIds, textFallback: visual && autoVisual };
+    setNotice(plan && plan.cut ? { kind: 'info', text: `Only the first ${TEXT_MAX} characters were used.` } : opts.note ? { kind: 'info', text: opts.note } : null);
     setDebug(null); setActionsOpen(false); // the actions row stays collapsed while an answer streams
     setThread((t) => [...t,
       { key: `u${id}`, kind: 'user', text: label, using: usingOf({ sel: selIds }, chat.current.selections) },
@@ -192,12 +198,16 @@ export function useCard() {
     setBusyBoth(true);
 
     const res2 = await L.act({ id, action, source, doc: !!file, text: isChat ? plan.text : c.text, instruction: isChat ? plan.instruction : opts.instruction || '',
-      language: langRef.current, useImage: visual, history: isChat ? (res ? res.history : convoOf()) : [] });
+      language: langRef.current, useImage: visual, shotId: visual ? (visualShot ? visualShot.shotId : c.shotId) : undefined, history: isChat ? (res ? res.history : convoOf()) : [] });
     if (res2 && res2.ok === false) {
       dropTurn(id); runRef.current = null; setBusyBoth(false);
       setNotice({ kind: 'error', text: 'No screenshot to analyse. Press Ctrl+Shift+S first.' });
     }
   }, []);
+
+  const rerunAsText = useRef(null);
+  rerunAsText.current = (instruction) => run('chat', { instruction, forceText: true,
+    note: 'Your image analysis allowance is used up, so this was answered from the text read on your screen. It may miss some words.' });
 
   const onEvent = useCallback((ev) => {
     const cur = runRef.current;
@@ -218,6 +228,8 @@ export function useCard() {
       if (ch.full) setNotice({ kind: 'info', text: `This chat is full (${CHAT_CAP} exchanges). Your next message starts a linked chat.` });
     } else if (ev.type === 'limit') {
       dropTurn(cur.id); runRef.current = null; setBusyBoth(false);
+      // The image was chosen only because OCR was under 90%, and the image allowance is used up: answer from the OCR text instead of stopping.
+      if (ev.counter === 'visual' && cur.textFallback && cur.action === 'chat') { setTimeout(() => rerunAsText.current(cur.input), 0); return; }
       const what = { text: 'text actions', shots: 'screenshots', visual: 'visual analyses' }[ev.counter] || 'actions';
       const text = ev.counter === 'tokens' ? "You've reached today's AI allowance. It resets tomorrow."
         : `You've used all your ${what} ${ev.period === 'week' ? 'this week' : 'today'}.`;
@@ -359,12 +371,13 @@ export function useCard() {
     const ch = chat.current; const sel = ch.selections.find((x) => x.id === id);
     if (!sel) return;
     ch.activeSel = id; ch.focusSel = id;
-    // 'resumed': Replace and screenshot analysis belong to the live highlight only. The newest screenshot is still live: it keeps its image.
-    const live = liveShot.current && liveShot.current.selId === id;
-    const next = live ? { ...EMPTY, text: sel.text, source: 'screen', confidence: liveShot.current.confidence, preview: liveShot.current.preview, selId: id }
+    // A screenshot whose image main.js still holds keeps it (its question can be sent with the image again). Anything else is 'resumed':
+    // Replace and image analysis need the picture, which is gone after a restart, after 6 newer screenshots or "clear history".
+    const sh = shotsRef.current.get(id);
+    const next = sh ? { ...EMPTY, text: sel.text, source: 'screen', confidence: sh.confidence, preview: sh.preview, shotId: sh.shotId, selId: id }
       : { ...EMPTY, text: sel.text, source: 'resumed', selId: id };
     ctxRef.current = next; setCtx(next);
-    setNotice(!live && !sel.text.trim() ? { kind: 'info', text: NO_IMAGE } : null);
+    setNotice(!sh && !sel.text.trim() ? { kind: 'info', text: NO_IMAGE } : null);
     if (ch.turns > 0) {
       const text = `Now using: ${sel.label}`.slice(0, 100);
       ch.messages.push({ role: 'divider', text }); setThread((t) => [...t, { key: `d${++seq.current}`, kind: 'divider', text }]);
@@ -413,7 +426,7 @@ export function useCard() {
     if (!wired) {
       wired = true;
       L.on('ctx', (p) => handlers.current.newContext({ text: p.text || '', source: p.source, confidence: p.confidence || 0,
-        preview: p.preview || null, copyFailed: !!p.copyFailed, manual: !!p.manual }));
+        preview: p.preview || null, shotId: p.shotId || null, copyFailed: !!p.copyFailed, manual: !!p.manual }));
       L.on('shot:busy', (p) => { const next = { ...EMPTY, source: 'screen', preview: p.preview }; ctxRef.current = next; setCtx(next); });
       L.on('act:event', (ev) => handlers.current.onEvent(ev));
       L.on('chat:resume', (c) => handlers.current.resume(c));

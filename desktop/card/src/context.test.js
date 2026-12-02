@@ -127,7 +127,7 @@ describe('context is not sent when it is not needed', () => {
   it('a new topic carries no selection and only the last exchange', () => {
     const t = chat(); t.highlight(DB); t.ask('Explain this');
     const r = t.ask('How do I install Kubernetes on Ubuntu?');
-    expect(r.targets).toEqual([]); expect(r.history).toHaveLength(2); expect(r.history[0].content).toBe('Explain this');
+    expect(r.targets).toEqual([]); expect(r.history).toHaveLength(2); expect(r.history[0].content).toContain('Explain this'); expect(r.history[0].content).toContain('Context:'); // the earlier question goes back with its highlight
   });
   it('a short follow-up keeps the last exchange', () => {
     const t = chat(); t.ask('What is Redis?', 'An in-memory store.');

@@ -30,6 +30,16 @@ const MAX_TEXT = 6000;
 let win = null, panelWin = null, tray = null, overlay = null, overlayInfo = null;
 const POPUP_W = 380;
 let lastShot = null;          // nativeImage of the last screenshot region (for visual analysis)
+// The newest screenshots stay in memory (RAM only, never written to disk), each under its own id, so a follow-up question can look at
+// the same screenshot again, not only at the OCR text read from it. They are gone when Lysten closes, after 6 newer ones, or on "clear history".
+const SHOT_KEEP = 6;
+const shots = new Map();
+function rememberShot(img) {
+  const id = require('crypto').randomBytes(6).toString('hex');
+  shots.set(id, img);
+  while (shots.size > SHOT_KEEP) shots.delete(shots.keys().next().value);
+  return id;
+}
 let pinned = false, suspendHide = 0, quitting = false;
 
 // ---------- window: created once, hidden, so the hotkey only has to show it ----------
@@ -206,6 +216,7 @@ ipcMain.on('select:done', async (_e, rect) => {
   const crop = info.img.crop({ x: Math.round(rect.x * ratio), y: Math.round(rect.y * ratio),
     width: Math.max(1, Math.round(rect.w * ratio)), height: Math.max(1, Math.round(rect.h * ratio)) });
   lastShot = crop;
+  const shotId = rememberShot(crop);
   placeNearCursor(); win.show(); win.focus();
   win.webContents.send('shot:busy', { preview: crop.resize({ width: Math.min(380, crop.getSize().width) }).toDataURL() });
   // Small crops read badly; upscale them before OCR.
@@ -214,13 +225,12 @@ ipcMain.on('select:done', async (_e, rect) => {
   let result = { text: '', confidence: 0 };
   try { result = await ocr.recognize(forOcr.toPNG(), cfg.ocrLangs); } catch {}
   win.webContents.send('ctx', {
-    text: result.text.slice(0, MAX_TEXT), source: 'screen', confidence: result.confidence,
+    text: result.text.slice(0, MAX_TEXT), source: 'screen', confidence: result.confidence, shotId,
     preview: crop.resize({ width: Math.min(380, s.width) }).toDataURL(),
   });
 });
 
-function visualPayload() {
-  let img = lastShot;
+function visualPayload(img) {
   const w = img.getSize().width;
   if (w > 1568) img = img.resize({ width: 1568 }); // fewer image tokens, same readability
   return img.toJPEG(80).toString('base64');
@@ -236,8 +246,9 @@ ipcMain.handle('act', async (_e, req) => {
     history: (req.history || []).slice(-6).map((m) => ({ role: m.role, content: String(m.content).slice(0, 2000) })),
   };
   if (req.useImage) {
-    if (!lastShot) return { ok: false };
-    body.source = 'screen_visual'; body.text = ''; body.image_b64 = visualPayload(); body.mime = 'image/jpeg';
+    const img = (req.shotId && shots.get(String(req.shotId))) || (!req.shotId ? lastShot : null); // the screenshot this question is about
+    if (!img) return { ok: false };
+    body.source = 'screen_visual'; body.text = ''; body.image_b64 = visualPayload(img); body.mime = 'image/jpeg';
   }
   const ac = new AbortController();
   running.set(req.id, ac);
@@ -366,7 +377,7 @@ ipcMain.handle('checkout', async (_e, plan) => {
 
 ipcMain.handle('history:list', () => store.histList());
 ipcMain.handle('history:add', (_e, e) => { store.histAdd(e); return true; });
-ipcMain.handle('history:clear', () => { store.histClear(); store.chatsClear(); return true; });
+ipcMain.handle('history:clear', () => { store.histClear(); store.chatsClear(); shots.clear(); lastShot = null; return true; });
 ipcMain.handle('chats:list', () => store.chatsList());
 ipcMain.handle('chats:get', (_e, id) => store.chatGet(String(id)));
 ipcMain.handle('chats:save', (_e, c) => store.chatSave(c));

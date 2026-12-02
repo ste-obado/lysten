@@ -14,7 +14,8 @@ function install() {
     chats: { list: ok([]), save: ok(true), get: ok(null) }, history: { add: ok(true) }, act: vi.fn(async (r) => { acts.push(r); return { ok: true }; }),
     cancel: ok(true), resize: ok(true), hide: ok(true) };
 }
-const ev = (o) => ({ text: '', source: 'selection', confidence: 90, preview: null, copyFailed: false, manual: false, ...o });
+let shotN = 0;
+const ev = (o) => ({ text: '', source: 'selection', confidence: 90, preview: null, copyFailed: false, manual: false, shotId: (o && o.source === 'screen') ? `shot${++shotN}` : null, ...o });
 const REDIS = 'Redis is an in-memory data store used for caching, queues and sessions.';
 const PG = 'Postgres is a relational database with strong SQL support and transactions.';
 async function start() { install(); vi.resetModules(); const { useCard } = await import('./useCard.js'); hook = renderHook(() => useCard()); await act(async () => {}); }
@@ -41,9 +42,17 @@ describe('picking a text highlight yourself', () => {
 });
 
 describe('picking a screenshot yourself', () => {
-  it('an older image-only screenshot whose image is gone is answered honestly, with no server call', async () => {
+  it('an older screenshot is still analysed with its OWN image, not the newest one', async () => {
     await start(); await send(ev({ source: 'screen', text: '', confidence: 0, preview: 'data:x' }));
-    await send(ev({ text: PG })); // a text highlight clears the stored image (main.js), so the screenshot is no longer live
+    await send(ev({ text: PG })); await send(ev({ source: 'screen', text: '', confidence: 0, preview: 'data:y' }));
+    const shotIds = hook.result.current.selections.filter((s) => s.source === 'screen').map((s) => s.id);
+    await pick(0); const r = await ask('solve these');
+    expect(r.useImage).toBe(true); expect(r.shotId).toBe('shot1'); // the first screenshot's id, not shot2
+    await pick(2); const r2 = await ask('solve these'); expect(r2.shotId).toBe('shot2'); expect(shotIds).toHaveLength(2);
+  });
+  it('a screenshot whose image main.js no longer holds is answered honestly, with no server call', async () => {
+    await start(); await send(ev({ source: 'screen', text: '', confidence: 0, preview: 'data:x', shotId: null })); // no id: main could not keep it
+    await send(ev({ text: PG }));
     await pick(0);
     expect(hook.result.current.notice.text).toMatch(/not available any more/);
     await ask('solve these');

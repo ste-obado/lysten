@@ -31,5 +31,14 @@ Consistency, beta tag and policy links
 - Picking a highlight or screenshot yourself (the "2/3" list): the picked one answers "this", "it" and bare requests; unrelated and fragment
   messages still leave it out. The newest screenshot keeps its image when picked again. An older screenshot with no readable text cannot be
   read again (the app keeps only the newest image, and a new text highlight clears it), so the card says so instead of sending nothing.
-- Tests: `npm test` in desktop/card (74).
+- Quiz and exam use (several question screenshots, working on one): words every question contains (correct, answer, option, question,
+  true, false...) no longer decide which highlight is meant, so "which one is correct" cannot jump you to another question; a near-tie
+  stays on the highlight you are working on; doubting, checking or re-reading it ("are you sure", "what are the options", "give the exact
+  question", "it is wrong", a typo like "anser") keeps it attached. Earlier questions now go back to the model with their highlight.
+- Screenshots and OCR (the main cause of wrong quiz answers): a screenshot whose OCR confidence is under 90% (card/src/lib.js, OCR_TRUST) is
+  sent to the vision model WITH the image, and so is every follow-up about it, so missed words no longer change the question. main.js keeps the
+  6 newest screenshots in memory (RAM only, never on disk) under their own ids, so any of them, not only the newest, can be asked about again.
+  Visual analyses are limited per plan (Free 3 a week): when that allowance is used up and the image was chosen only because OCR was weak, the
+  card answers from the OCR text instead and says so. Highlights and OCR text were already saved with each chat (last 12 per chat).
+- Tests: `npm test` in desktop/card (84).
 
