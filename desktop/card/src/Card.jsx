@@ -325,6 +325,7 @@ function Thread({ s }) {
             <div key={m.key} className="said">
               <div className="bubble">{m.text}</div>
               {m.using && <div className="using" title="The highlights this question used">Using {m.using}</div>}
+              {m.image && <div className="using" title="This question used one image analysis from your allowance">Looked at the screenshot image</div>}
             </div>
           );
         }

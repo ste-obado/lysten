@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import account, cache, db, guard, http, payments
+from .screenblock import ScreenFilter
 from .dev import dev_enabled, router as dev_router
 from .actions import ACTIONS, build_messages, max_tokens_for
 from .auth import current_user, verified_user
@@ -264,12 +265,23 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
         usage: dict = {}
         t0, first = time.perf_counter(), None
         status = "cancelled"  # stays this if the app pressed Stop or went away mid-answer
+        # A typed request about a screenshot begins with a hidden transcript of what the model saw (see screenblock.py).
+        sf = ScreenFilter() if (req.action == "chat" and req.image_b64) else None
         try:
             async for chunk in stream_chat(model, messages, max_out, usage):
                 if first is None:
                     first = time.perf_counter() - t0
-                parts.append(chunk)
-                yield sse({"type": "delta", "t": chunk})
+                out = sf.feed(chunk) if sf else chunk
+                if out:
+                    parts.append(out)
+                    yield sse({"type": "delta", "t": out})
+            if sf:
+                tail = sf.finish()
+                if tail:
+                    parts.append(tail)
+                    yield sse({"type": "delta", "t": tail})
+                if sf.text and "".join(parts).strip():
+                    yield sse({"type": "screen_text", "text": sf.text[:6000]})
             answer = "".join(parts)
             if not answer.strip():
                 status = "empty"

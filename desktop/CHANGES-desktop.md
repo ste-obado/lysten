@@ -40,5 +40,14 @@ Consistency, beta tag and policy links
   6 newest screenshots in memory (RAM only, never on disk) under their own ids, so any of them, not only the newest, can be asked about again.
   Visual analyses are limited per plan (Free 3 a week): when that allowance is used up and the image was chosen only because OCR was weak, the
   card answers from the OCR text instead and says so. Highlights and OCR text were already saved with each chat (last 12 per chat).
-- Tests: `npm test` in desktop/card (84).
+- Pasting the AI's wrong answer back ("it gave me this answer [E315 aed") no longer jumps to another highlight whose text has the same
+  words: words that appear in the AI's last two answers do not count as naming a topic (card/src/context.js, `quoted`). Typing
+  "question 6" / "exercise 2" now goes to the highlight that starts with that number, and stays there until you name another.
+- One image analysis per screenshot (it used to be one per follow-up, which used up the whole allowance in one conversation). The image is sent
+  when OCR is under 90%, or when you say an answer built from OCR text was wrong ("there is no choice like that", "it is wrong", "where did
+  this come from"). The vision model also sends back what it read in the screenshot (hidden from the answer); that text replaces the OCR text
+  for the rest of the chat, so later questions use plain text and cost nothing. Questions about the picture itself (colour, chart, a mark) still
+  use the image. A screenshot with no readable text and no transcript has nothing else to send, so it keeps using the image. The question that
+  used the image is labelled "Looked at the screenshot image".
+- Tests: `npm test` in desktop/card (93).
 

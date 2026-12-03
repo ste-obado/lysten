@@ -37,11 +37,6 @@ describe('the 90% OCR rule', () => {
     await start(shot({ text: T, confidence: 95 })); const b = await ask('just give the answer');
     expect(b.useImage).toBe(false); expect(b.text).toBe(T);
   });
-  it('every follow-up about a weak screenshot sends that screenshot again', async () => {
-    await start(shot({ text: T, confidence: 80 })); const first = await ask('just give the answer');
-    for (const q of ['are you sure', 'what are the options', 'give the exact question']) { const r = await ask(q); expect(r.useImage, q).toBe(true); expect(r.shotId, q).toBe(first.shotId); }
-    const other = await ask('give me hello world in c#'); expect(other.useImage).toBe(false);
-  });
 });
 
 describe('image allowance used up', () => {

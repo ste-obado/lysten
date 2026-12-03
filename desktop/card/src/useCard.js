@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CHAT_CAP, IDLE_MS, LABEL, REPLACE, SIZES, TEXT_MAX, fileRequest, oneLine, ocrIsWeak, planChat, toPlain, VISUAL_WORDS } from './lib.js';
-import { addSelection, resolve, selTag, selectionPayload } from './context.js';
+import { addSelection, kindOf, labelOf, resolve, selTag, selectionPayload } from './context.js';
 
 const L = window.lysten;
 const chatRecord = (ch) => ({ id: ch.id, created: ch.created, title: ch.title, source: ch.source, parentId: ch.parentId, turns: ch.turns, cap: CHAT_CAP,
   full: ch.full, messages: ch.messages, selections: ch.selections, activeSel: ch.activeSel, focusSel: ch.focusSel });
+// "there is no choice like that", "it is wrong", "where did this come from": the answer built on OCR text was not right, so look at the picture.
+const NEGATIVE = /\b(wrong|incorrect|misread|mistake|no (?:such|choice|option|answer)|there (?:is|are) no|not (?:right|correct|there|among|an? (?:option|choice|answer))|isn'?t (?:there|an? (?:option|choice|answer))|where did (?:this|that|it) come from|doesn'?t match|not what)\b/i;
 const NO_IMAGE = 'That screenshot had no readable text, and its image is not available any more. Press Ctrl+Shift+S to capture it again.';
 const EMPTY = { text: '', source: 'typed', confidence: 0, preview: null, copyFailed: false, manual: false };
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
@@ -61,6 +63,8 @@ export function useCard() {
   // Refs hold what the long-lived event handlers need to read without going stale.
   const ctxRef = useRef(ctx); const busyRef = useRef(false); const langRef = useRef('English');
   const pinnedRef = useRef(false);
+  const analysedRef = useRef(new Set()); // screenshots (selection ids) that have already had an image analysis: the allowance is not spent on them again
+  const trustedRef = useRef(new Set());  // screenshots whose text is now the vision model's own transcript, not OCR
   const shotsRef = useRef(new Map()); // selection id -> { shotId, confidence, preview } for screenshots whose image main.js still holds (RAM, this session)
   const seq = useRef(0); const runRef = useRef(null); const lastRun = useRef(null);
   const chat = useRef(freshChat()); // the conversation the card is showing
@@ -166,9 +170,18 @@ export function useCard() {
         // main.js still remembers works, not only the newest one. Several picked at once go as text.
         const only = res.targets.length === 1 ? res.targets[0] : null;
         const sh = only ? shotsRef.current.get(only.id) : null;
-        const weak = !!sh && ocrIsWeak({ text: only.text, confidence: sh.confidence });
+        // The image costs an image analysis, so it goes once per screenshot: when OCR is under 90%, or when the user says the OCR-based answer was wrong.
+        // After that the vision model's transcript (or the OCR text) is used, unless the question is about the picture itself.
+        const trusted = !!sh && trustedRef.current.has(only.id);
+        const done = !!sh && analysedRef.current.has(only.id);
+        const usable = !!sh && (trusted || only.text.trim().length >= 15);
+        const weak = !!sh && !trusted && ocrIsWeak({ text: only.text, confidence: sh.confidence });
         const asked = !!sh && VISUAL_WORDS.test(plan.instruction);
-        if (sh && (weak || asked) && !opts.forceText) { visualShot = sh; autoVisual = weak && !asked && only.text.trim().length >= 15; }
+        const lastAns = sh ? [...ch.messages].reverse().find((x) => x.role === 'assistant' && Array.isArray(x.sel) && x.sel.includes(only.id)) : null;
+        const negative = !!sh && NEGATIVE.test(plan.instruction) && !(lastAns && lastAns.via === 'image');
+        if (sh && !opts.forceText && (asked || !usable || (!done && (weak || negative)))) {
+          visualShot = sh; autoVisual = weak && usable && !asked && !negative; // only a weak-OCR first look can fall back to the OCR text
+        }
         plan = { ...plan, text: selectionPayload(res.targets, ch.selections), visual: !!visualShot };
         if (res.targets.length && !plan.visual && res.targets.every((t) => !t.text.trim())) { answerLocally(id, plan.label, { ...res, answer: NO_IMAGE }); return; }
       }
@@ -189,11 +202,11 @@ export function useCard() {
       chat.current.source = c.text.slice(0, 300);
     }
     lastRun.current = { action, opts, pushed: false };
-    runRef.current = { id, action, source, label, text: '', input: isChat ? opts.instruction : c.text, file, sel: selIds, textFallback: visual && autoVisual };
+    runRef.current = { id, action, source, label, text: '', input: isChat ? opts.instruction : c.text, file, sel: selIds, textFallback: visual && autoVisual, visual, visualSel: visualShot ? res.targets[0].id : null };
     setNotice(plan && plan.cut ? { kind: 'info', text: `Only the first ${TEXT_MAX} characters were used.` } : opts.note ? { kind: 'info', text: opts.note } : null);
     setDebug(null); setActionsOpen(false); // the actions row stays collapsed while an answer streams
     setThread((t) => [...t,
-      { key: `u${id}`, kind: 'user', text: label, using: usingOf({ sel: selIds }, chat.current.selections) },
+      { key: `u${id}`, kind: 'user', text: label, using: usingOf({ sel: selIds }, chat.current.selections), image: !!visual },
       { key: `a${id}`, kind: 'ai', id, text: '', status: 'streaming', canReplace: REPLACE.has(action) && c.source === 'selection', canRegen: true }]);
     setBusyBoth(true);
 
@@ -214,6 +227,14 @@ export function useCard() {
     if (!cur || ev.id !== cur.id) return; // late events from a stopped or replaced run are ignored
     if (ev.type === 'delta') {
       cur.text += ev.t; patch(cur.id, (m) => ({ ...m, text: cur.text }));
+    } else if (ev.type === 'screen_text') {
+      // What the vision model read in the screenshot. It replaces the OCR text from now on, so later questions need no new image.
+      const ch = chat.current; const sel = cur.visualSel && ch.selections.find((x) => x.id === cur.visualSel);
+      if (sel && typeof ev.text === 'string' && ev.text.trim()) {
+        sel.text = ev.text.slice(0, 6000); sel.kind = kindOf(sel.text); sel.label = labelOf(sel.text, sel.kind);
+        trustedRef.current.add(sel.id); analysedRef.current.add(sel.id); syncSels();
+        if (ctxRef.current.selId === sel.id) { ctxRef.current = { ...ctxRef.current, text: sel.text }; setCtx(ctxRef.current); }
+      }
     } else if (ev.type === 'done') {
       patch(cur.id, (m) => ({ ...m, status: 'done' })); setBusyBoth(false);
       if (cur.file && cur.text.trim()) saveDocRef.current(cur.file, cur.text); // they asked for a PDF/Word file: open Save
@@ -221,7 +242,8 @@ export function useCard() {
       L.history.add({ action: cur.action, input: cur.input, output: cur.text });
       const ch = chat.current;
       ch.messages.push({ role: 'user', label: cur.label, content: cur.action === 'chat' ? cur.input : `[${cur.label}] ${oneLine(cur.input).slice(0, 500)}`, sel: cur.sel },
-        { role: 'assistant', content: cur.text, sel: cur.sel });
+        { role: 'assistant', content: cur.text, sel: cur.sel, via: cur.visual ? 'image' : 'text' });
+      if (cur.visual && cur.visualSel) analysedRef.current.add(cur.visualSel);
       ch.turns += 1; ch.last = Date.now(); ch.full = ch.turns >= CHAT_CAP;
       if (lastRun.current) lastRun.current.pushed = true;
       L.chats.save(chatRecord(ch)).then(() => L.chats.list()).then(setSavedChats);

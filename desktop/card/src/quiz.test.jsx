@@ -44,3 +44,27 @@ describe('quiz: several question screenshots, working on one', () => {
     expect(r.history[0].content).toContain('Question 13'); expect(r.history[0].content).toContain('just give the answer');
   });
 });
+
+const Q6B = 'Question 6 Which of these correctly displays "<&Comp.>" with a trademark sign in HTML? &quot;&lt;&amp;Comp.&gt;&quot;&trade; "<&Comp.>" &#91;E315&#32;aed';
+const Q13B = "Question 13 What is the primary reason for avoiding deprecated tags like <b>, <center>, and <font> in modern HTML? They are reserved for future use in HTML. They add unnecessary complexity to web design. They only work in older versions of browsers. It's best to use CSS for styling to keep the structure and presentation separate.";
+describe('quiz: quoting the AI answer back, and naming a question by its number', () => {
+  const setup = async () => {
+    install(); vi.resetModules(); const { useCard } = await import('./useCard.js');
+    hook = renderHook(() => useCard()); await act(async () => {});
+    await act(async () => { handlers.ctx(ev({ text: Q6B })); }); await ask('just give the answer');
+    await act(async () => { handlers.ctx(ev({ text: Q13B })); });
+  };
+  const which = (r) => (r.text.includes('Question 13') ? 'Q13' : r.text.includes('Question 6') ? 'Q6' : 'none');
+  it('pasting a wrong answer back stays on the question being worked on, even when another question contains those words', async () => {
+    await setup(); await ask('just give the answer', '[E315 aed');
+    for (const q of ['it gave me this answer [E315 aed', 'what do you mean', 'you are wrong', 'there is no choice like that']) expect(which(await ask(q)), q).toBe('Q13');
+  });
+  it('"question 6" goes to the highlight that starts with Question 6, stays there, and "question 13" goes back', async () => {
+    await setup();
+    expect(which(await ask('go back to question 6'))).toBe('Q6');
+    expect(which(await ask('are you sure'))).toBe('Q6');
+    expect(which(await ask('what about question 13'))).toBe('Q13');
+    expect(which(await ask('are you sure'))).toBe('Q13');
+  });
+});
+

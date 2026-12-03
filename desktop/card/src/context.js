@@ -35,7 +35,7 @@ export function kindOf(text) {
 }
 export const KIND_NAME = { error: 'error', data: 'table / output', code: 'code', text: 'text' };
 
-function labelOf(text, kind) {
+export function labelOf(text, kind) {
   const lines = String(text).split('\n').map(oneLine).filter(Boolean);
   const pick = (kind === 'error' && lines.find((l) => ERROR_RE.test(l))) || lines.find((l) => /[\p{L}\p{N}]/u.test(l)) || lines[0] || '';
   return pick.length > 44 ? `${pick.slice(0, 43)}…` : pick;
@@ -124,9 +124,9 @@ function previousOfKind(list, kind, activeIdx, wantEarlier) {
   return idx.includes(activeIdx) ? activeIdx : idx[idx.length - 1];
 }
 
-function topicMatches(q, list, messages) {
+function topicMatches(q, list, messages, quoted = new Set()) {
   const useDiscussion = GO_BACK.test(q);
-  const qt = new Set(tokens(q));
+  const qt = new Set(tokens(q).filter((w) => !quoted.has(w))); // words copied back from the AI's own answers do not name a topic
   if (!qt.size) return [];
   return list.map((s, i) => {
     const bag = keywordsOf(s, messages, useDiscussion);
@@ -167,6 +167,8 @@ export function resolve(question, { selections = [], activeId = null, focusId = 
   const activeIdx = Math.max(0, selections.findIndex((s) => s.id === activeId) >= 0 ? selections.findIndex((s) => s.id === activeId) : n - 1);
   const focusIdx = selections.findIndex((s) => s.id === focusId);
   const real = messages.filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.local);
+  // Pasting the AI's wrong answer back ("it gave me this answer [E315 aed") must not look like naming another highlight whose text has the same words.
+  const quoted = new Set(real.filter((m) => m.role === 'assistant').slice(-2).flatMap((m) => tokens(m.content)));
 
   const idxs = n ? indexSet(q, n, activeIdx) : [];
   const words = q.split(' ').filter(Boolean).length;
@@ -181,7 +183,7 @@ export function resolve(question, { selections = [], activeId = null, focusId = 
 
   // 2. Comparing: two or more selections.
   if (n && COMPARE.test(q)) {
-    const topical = topicMatches(q, selections, messages);
+    const topical = topicMatches(q, selections, messages, quoted);
     if (idxs.length >= 2) { picked = idxs; reason = 'compare-ordinals'; }
     else if (topical.length >= 2 && topical[0].score >= 1 && topical[1].score >= 1) { picked = [topical[0].i, topical[1].i]; reason = 'compare-topics'; }
     else if (n >= 2) { picked = [activeIdx === 0 ? 1 : activeIdx - 1, activeIdx]; reason = 'compare-last-two'; }
@@ -198,9 +200,18 @@ export function resolve(question, { selections = [], activeId = null, focusId = 
     if (!picked.length && idxs.length) { picked = [idxs[idxs.length - 1]]; reason = 'ordinal'; }
   }
 
+  // 3b. "question 6", "exercise 2": the highlight that starts with that number (a quiz page captured one question at a time).
+  if (!picked.length && n) {
+    const num = q.match(/\b(?:question|exercise|problem|q)\s*#?(\d{1,3})\b/i);
+    if (num) {
+      const starts = new RegExp(`^\\s*(?:question|exercise|problem|q)\\s*#?${num[1]}\\b`, 'i');
+      for (let i = n - 1; i >= 0; i--) if (starts.test(selections[i].text.slice(0, 60))) { picked = [i]; reason = 'question-no'; break; }
+    }
+  }
+
   // 4. A topic word: "go back to the database discussion", "what about Groq".
   if (!picked.length && n) {
-    const topical = topicMatches(q, selections, messages);
+    const topical = topicMatches(q, selections, messages, quoted);
     if (topical.length) {
       // A word that two highlights share must not pull you off the one you are working on: near-ties go to the focus.
       const f = focusIdx >= 0 ? topical.find((x) => x.i === focusIdx) : null;
@@ -223,7 +234,7 @@ export function resolve(question, { selections = [], activeId = null, focusId = 
 
   // 6. A message with no topic of its own ("explain simply", "give me an example", "translate to French") is about what is
   //    highlighted. So is the first message of a chat: the user highlighted something and then typed.
-  if (!picked.length && n && (!tokens(q).length || !real.length)) {
+  if (!picked.length && n && (!tokens(q).filter((w) => !quoted.has(w)).length || !real.length)) {
     picked = [focusIdx >= 0 ? focusIdx : activeIdx]; reason = !real.length ? 'first-message' : 'no-topic';
   }
 

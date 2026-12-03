@@ -163,3 +163,14 @@ upgrade, schedule and revoke, with the payment reference. Daily quota counters s
 
 ## Keep-alive
 `GET /keepalive` does one tiny read of Supabase (`db.ping`). Point the uptime monitor at it: the API stays awake and a free Supabase project is not paused for inactivity. 503 if Supabase cannot be reached.
+
+## Quiz answers
+The system prompt now says: never guess an answer to a question you were not shown; "are you sure" means re-check against the question, not just agree or repeat; a bare "give the answer" gets answers only, numbered. The screenshot prompt does the same.
+
+## Screenshot transcript and OCR note
+- A typed request about a screenshot (chat + image) asks the vision model to begin with `<<SCREEN>> ...exact text... <<END>>`. `app/screenblock.py`
+  removes that block from the stream (the user never sees it) and sends it as `{"type":"screen_text","text":...}` before `done`. The app keeps it
+  as the screenshot's text, so later questions need no new image. If the model ignores the format, everything is shown as the answer.
+- Text read by OCR (`source: screen_ocr`) now carries a note: it may be misread, you were given text and not the image, and if part of it looks
+  garbled, say so and suggest asking again with the image instead of guessing.
+

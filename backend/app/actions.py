@@ -9,6 +9,10 @@ SYSTEM = (
     "or 'in a table' refer to your previous answer and to the selected text, so use both and do not ask what they mean. "
     "A short fragment such as 'what of python', 'in c#' or 'i meant X' means: do the same thing as the previous request, for the new subject. "
     "Never invent content you were not given. If the selected text looks cut off or incomplete, say so in one line and answer what you can. "
+    "If you cannot see the question the user means, say so in one line and ask them to highlight it again: never guess an answer to a question you were not shown. "
+    "If the user asks 'are you sure' or says your answer is wrong, re-check it against the question in the context, then say plainly what you now think and why, in one line. "
+    "Do not just agree and do not just repeat yourself. "
+    "If the user only asks for 'the answer', give the answer only, with the question number when there are several; if several questions are shown, answer each in a numbered list. "
     "Reply in the language the user writes in, unless asked otherwise."
 )
 # Used instead of the normal chat prompt when the user asked for a Word/PDF file (the app saves the reply).
@@ -61,9 +65,22 @@ ACTIONS = {
 }
 
 
+OCR_NOTE = (
+    "The context below is text read from a screenshot by OCR. You were given this text, not the image. OCR often misreads symbols, code, "
+    "punctuation and unusual strings. If a part looks garbled or does not make sense (for example random characters where a clear string "
+    "should be), say so in one line and suggest asking again so the screenshot itself is used. Do not guess what it was meant to say."
+)
+
+SCREEN_TRANSCRIPT = (
+    "Begin your reply with the marker <<SCREEN>>, then the exact text you can read in the screenshot (every question and every option, "
+    "one per line, copied exactly, including symbols, code and punctuation), then the marker <<END>>. The user never sees what is between the markers. "
+    "After <<END>>, give your answer as normal."
+)
+
 SCREEN_CHAT = (
     "The user selected a screenshot and typed a request about it. Do what the request says, using what is visible in the image. "
-    "If it contains questions or exercises, answer them. Follow how the user wants it (for example 'answers only', "
+    "If it contains questions or exercises, answer them. If the request is only for 'the answer', give answers only, numbered by question; "
+    "if you cannot tell which question is meant, answer every question you can see. Follow how the user wants it (for example 'answers only', "
     "'step by step', or a short reply). You cannot create files. If the user asks for a PDF or Word file, "
     "just write the full content as your answer: the app saves it."
 )
@@ -88,14 +105,16 @@ def build_messages(req, tier: str = "free") -> tuple[str, list[dict]]:
     if spec["kind"] == "chat" and req.image_b64:
         # A typed request about a screenshot: the model looks at the image itself, not the OCR text.
         content = [
-            {"type": "text", "text": f"{SCREEN_CHAT}\n\n{DOC_RULES + chr(10) + chr(10) if req.doc else ''}Request: {req.instruction}"},
+            {"type": "text", "text": f"{SCREEN_CHAT}\n\n{SCREEN_TRANSCRIPT}\n\n{DOC_RULES + chr(10) + chr(10) if req.doc else ''}Request: {req.instruction}"},
             {"type": "image_url", "image_url": {"url": f"data:{req.mime};base64,{req.image_b64}"}},
         ]
         msgs.append({"role": "user", "content": content})
         return settings.vision_model, msgs
 
     if spec["kind"] == "chat":
-        if req.text:
+        if req.text and req.source == "screen_ocr":
+            body = f"{OCR_NOTE}\n\nContext:\n---\n{req.text}\n---\n\nQuestion: {req.instruction}"
+        elif req.text:
             body = f"Context:\n---\n{req.text}\n---\n\nQuestion: {req.instruction}"
         else:
             body = req.instruction

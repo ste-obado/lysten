@@ -918,3 +918,86 @@ def test_failed_or_unverified_payment_grants_nothing(monkeypatch):
     assert post_webhook("bad1").status_code == 200
     assert client.get("/profile").json()["tier"] == "free"
     assert db._mem_payment_rows == []                      # not even recorded as a purchase
+
+
+def test_prompts_cover_doubt_missing_question_and_bare_answer_requests():
+    from app.actions import SCREEN_CHAT, SYSTEM
+    assert "are you sure" in SYSTEM and "never guess an answer to a question you were not shown" in SYSTEM
+    assert "only asks for 'the answer'" in SYSTEM
+    assert "numbered by question" in SCREEN_CHAT
+
+
+
+# ---- hidden screenshot transcript ----
+from app.screenblock import ScreenFilter  # noqa: E402
+
+
+def _run(chunks):
+    f, shown = ScreenFilter(), ""
+    for c in chunks:
+        shown += f.feed(c)
+    shown += f.finish()
+    return shown, f.text
+
+
+def test_screen_filter_hides_the_transcript_and_keeps_it():
+    shown, text = _run(["<<SCREEN>>Question 6\nHow do you encode \"<&Comp.>\u2122\"?\nA. x\nB. y<<END>>\nThe answer is B."])
+    assert shown == "The answer is B." and text.startswith("Question 6") and 'A. x' in text and "\u2122" in text
+
+
+def test_screen_filter_handles_markers_split_across_chunks():
+    pieces = list("<<SCREEN>>Q6 text<<END>>Answer: B")
+    shown, text = _run(pieces)
+    assert shown == "Answer: B" and text == "Q6 text"
+    shown, text = _run(["  <<SCR", "EEN>>line one\nline two<<EN", "D>>  \n\nDone."])
+    assert shown == "Done." and text == "line one\nline two"
+
+
+def test_screen_filter_passes_everything_when_the_model_ignores_the_format():
+    shown, text = _run(["It is B", " because ..."])
+    assert shown == "It is B because ..." and text is None
+    shown, text = _run(["<", "p>hello</p>"])  # starts like a marker but is not one
+    assert shown == "<p>hello</p>" and text is None
+
+
+def test_screen_filter_never_loses_text_when_the_block_is_not_closed():
+    shown, text = _run(["<<SCREEN>>", "Question 6 ... and then the model just stops"])
+    assert "Question 6" in shown and text is None
+    shown, text = _run(["<<SCREEN>>" + "x" * 5000])  # too long to be a transcript
+    assert shown == "x" * 5000 and text is None
+
+
+def test_visual_chat_sends_the_transcript_to_the_app_and_not_into_the_answer(fresh, monkeypatch):
+    async def scripted(model, messages, max_tokens=None, usage=None):
+        for part in ("<<SCREEN>>Question 6 How do you encode ", "the string?\nA. one\nB. two<<END>>", "\nB is correct."):
+            yield part
+
+    monkeypatch.setattr(main, "stream_chat", scripted)
+    ev = events(act(action="chat", source="screen_visual", text="", instruction="just give the answer", image_b64=JPEG))
+    shown = "".join(e.get("t", "") for e in ev if e["type"] == "delta")
+    assert shown == "B is correct."
+    st = [e for e in ev if e["type"] == "screen_text"]
+    assert len(st) == 1 and st[0]["text"].startswith("Question 6") and "B. two" in st[0]["text"]
+    assert ev[-1]["type"] == "done" and ev.index(st[0]) < len(ev) - 1  # sent before done
+
+
+def test_text_chat_never_emits_a_transcript(fresh, monkeypatch):
+    async def scripted(model, messages, max_tokens=None, usage=None):
+        yield "<<SCREEN>>not a transcript<<END>>shown as is"
+
+    monkeypatch.setattr(main, "stream_chat", scripted)
+    ev = events(act(action="chat", text="Question 1 ...", instruction="answer"))
+    assert not [e for e in ev if e["type"] == "screen_text"]
+    assert "".join(e.get("t", "") for e in ev if e["type"] == "delta") == "<<SCREEN>>not a transcript<<END>>shown as is"
+
+
+def test_prompts_tell_the_model_about_ocr_and_the_transcript(fresh):
+    from app.actions import OCR_NOTE, SCREEN_TRANSCRIPT, build_messages
+    from app.main import ActReq
+    _, msgs = build_messages(ActReq(action="chat", source="screen_ocr", text="[E315 aed", instruction="answer"), "free")
+    body = msgs[-1]["content"]
+    assert OCR_NOTE in body and "You were given this text, not the image" in body and "[E315 aed" in body
+    _, msgs = build_messages(ActReq(action="chat", source="selection", text="plain highlight", instruction="explain"), "free")
+    assert OCR_NOTE not in msgs[-1]["content"]
+    _, msgs = build_messages(ActReq(action="chat", source="screen_visual", text="", instruction="x", image_b64=JPEG, mime="image/jpeg"), "free")
+    assert SCREEN_TRANSCRIPT in msgs[-1]["content"][0]["text"] and "<<SCREEN>>" in SCREEN_TRANSCRIPT
