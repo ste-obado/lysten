@@ -7,7 +7,6 @@ const store = require('./lib/store');
 const doc = require('./lib/doc');
 const os = require('os');
 const api = require('./lib/api');
-const ocr = require('./lib/ocr');
 const { legalUrl } = require('./lib/legal');
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -25,7 +24,7 @@ cfg.hotkeyText = cfg.hotkeyText || DEFAULTS.hotkeyText;
 cfg.hotkeyScreen = cfg.hotkeyScreen || DEFAULTS.hotkeyScreen;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const MAX_TEXT = 6000;
+const MAX_TEXT = 12000;
 
 let win = null, panelWin = null, tray = null, overlay = null, overlayInfo = null;
 const POPUP_W = 380;
@@ -179,7 +178,7 @@ async function onTextHotkey() {
     : { text: '', source: 'typed', copyFailed: true, manual: !keys.canAutomate() });
 }
 
-// ---------- screenshot: drag a region, read it locally with OCR ----------
+// ---------- screenshot: drag a region; the image itself goes to the model ----------
 async function onScreenHotkey() {
   if (overlay) return;
   const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
@@ -219,14 +218,10 @@ ipcMain.on('select:done', async (_e, rect) => {
   const shotId = rememberShot(crop);
   placeNearCursor(); win.show(); win.focus();
   win.webContents.send('shot:busy', { preview: crop.resize({ width: Math.min(380, crop.getSize().width) }).toDataURL() });
-  // Small crops read badly; upscale them before OCR.
-  const s = crop.getSize();
-  const forOcr = s.width < 900 ? crop.resize({ width: s.width * 2, quality: 'best' }) : crop;
-  let result = { text: '', confidence: 0 };
-  try { result = await ocr.recognize(forOcr.toPNG(), cfg.ocrLangs); } catch {}
+  // No OCR: the screenshot goes to the model as an image (the vision model reads it, then the reasoning model answers from what it read).
   win.webContents.send('ctx', {
-    text: result.text.slice(0, MAX_TEXT), source: 'screen', confidence: result.confidence, shotId,
-    preview: crop.resize({ width: Math.min(380, s.width) }).toDataURL(),
+    text: '', source: 'screen', confidence: 0, shotId,
+    preview: crop.resize({ width: Math.min(380, crop.getSize().width) }).toDataURL(),
   });
 });
 
@@ -504,10 +499,9 @@ app.whenReady().then(() => {
 
   if (api.authState().loggedIn) { refreshProfile(); pullSettings(); }
   keys.warm();        // start the keystroke helper now so the first hotkey is instant
-  ocr.warm(cfg.ocrLangs);
 });
 
 app.on('second-instance', () => present({ text: '', source: 'typed', copyFailed: false }));
 app.on('window-all-closed', (e) => e.preventDefault());
 app.on('before-quit', () => { quitting = true; });
-app.on('will-quit', () => { globalShortcut.unregisterAll(); keys.dispose(); ocr.dispose(); });
+app.on('will-quit', () => { globalShortcut.unregisterAll(); keys.dispose(); });

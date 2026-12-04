@@ -55,3 +55,13 @@ class ScreenFilter:
     def _release(self) -> str:
         out, self.buf, self.state = self.buf, "", "pass"
         return out
+
+
+def clean_transcript(raw: str) -> str:
+    """The vision model was asked only to copy the text. Drop markers or a code fence it may have wrapped around it."""
+    t = (raw or "").replace(OPEN, "").replace(CLOSE, "").strip()
+    if t.startswith("```"):
+        t = t.split("\n", 1)[1] if "\n" in t else ""
+        if t.rstrip().endswith("```"):
+            t = t.rstrip()[:-3]
+    return t.strip()[:6000]

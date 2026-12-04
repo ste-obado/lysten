@@ -609,6 +609,7 @@ def test_typed_question_can_include_the_screenshot(monkeypatch):
         yield "ok"
 
     monkeypatch.setattr(main, "stream_chat", spy)
+    monkeypatch.setattr(settings, "screen_solver", "vision")
     kv.d.clear(); _set_tier("free")
     r = act(action="chat", source="screen_ocr", text="", instruction="answers only", image_b64=JPEG)
     assert r.status_code == 200
@@ -616,7 +617,8 @@ def test_typed_question_can_include_the_screenshot(monkeypatch):
     parts = seen["messages"][-1]["content"]
     assert any(p["type"] == "image_url" for p in parts) and "answers only" in parts[0]["text"]
     assert "PDF" in parts[0]["text"]  # told to write the content instead of refusing a file request
-    assert seen["max"] == settings.max_output_tokens
+    assert seen["max"] == max(settings.max_output_tokens, settings.max_image_chat_tokens)
+    assert seen["max"] > 800  # a worked solution is not cut off at the old cap
     # charged as a visual analysis, like the other screenshot actions
     me = client.get("/me").json()["remaining"]
     assert me["visual_week"]["used"] == 1
@@ -968,6 +970,7 @@ def test_screen_filter_never_loses_text_when_the_block_is_not_closed():
 
 
 def test_visual_chat_sends_the_transcript_to_the_app_and_not_into_the_answer(fresh, monkeypatch):
+    monkeypatch.setattr(settings, "screen_solver", "vision")  # this is about the one-call path: the model reads and answers
     async def scripted(model, messages, max_tokens=None, usage=None):
         for part in ("<<SCREEN>>Question 6 How do you encode ", "the string?\nA. one\nB. two<<END>>", "\nB is correct."):
             yield part
@@ -1001,3 +1004,140 @@ def test_prompts_tell_the_model_about_ocr_and_the_transcript(fresh):
     assert OCR_NOTE not in msgs[-1]["content"]
     _, msgs = build_messages(ActReq(action="chat", source="screen_visual", text="", instruction="x", image_b64=JPEG, mime="image/jpeg"), "free")
     assert SCREEN_TRANSCRIPT in msgs[-1]["content"][0]["text"] and "<<SCREEN>>" in SCREEN_TRANSCRIPT
+
+
+def test_ocr_answer_need_image_becomes_an_event_and_costs_nothing(monkeypatch):
+    async def marker(model, messages, max_tokens=None, usage=None):
+        for part in ("NEED", "_IMAGE"):
+            yield part
+
+    monkeypatch.setattr(main, "stream_chat", marker)
+    ev = events(act(action="chat", source="screen_ocr", text="Question 6 How do you encode [E315 aed?", instruction="answer"))
+    assert [e["type"] for e in ev] == ["need_image"]
+    assert client.get("/me").json()["remaining"]["text_day"]["used"] == 0  # refunded
+
+
+def test_ocr_answer_that_only_starts_like_the_marker_is_shown(monkeypatch):
+    async def normal(model, messages, max_tokens=None, usage=None):
+        for part in ("NEEDS ", "a ", "check"):
+            yield part
+
+    monkeypatch.setattr(main, "stream_chat", normal)
+    ev = events(act(action="chat", source="screen_ocr", text="some clear text " * 5, instruction="answer"))
+    assert "".join(e.get("t", "") for e in ev if e["type"] == "delta") == "NEEDS a check" and ev[-1]["type"] == "done"
+
+
+def test_need_image_is_only_listened_for_on_ocr_text(monkeypatch):
+    async def marker(model, messages, max_tokens=None, usage=None):
+        yield "NEED_IMAGE"
+
+    monkeypatch.setattr(main, "stream_chat", marker)
+    ev = events(act(action="chat", source="typed", instruction="say it"))
+    assert "".join(e.get("t", "") for e in ev if e["type"] == "delta") == "NEED_IMAGE"
+
+
+def test_empty_provider_reply_is_retried_once(monkeypatch):
+    calls = {"n": 0}
+
+    async def flaky(model, messages, max_tokens=None, usage=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return
+        yield "second try"
+
+    monkeypatch.setattr(main, "stream_chat", flaky)
+    ev = events(act(action="chat", source="typed", instruction="hi"))
+    assert calls["n"] == 2 and ev[-1]["type"] == "done"
+    assert "".join(e.get("t", "") for e in ev if e["type"] == "delta") == "second try"
+
+
+def test_two_empty_replies_still_end_in_an_error_and_a_refund(monkeypatch):
+    async def nothing(model, messages, max_tokens=None, usage=None):
+        return
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(main, "stream_chat", nothing)
+    assert events(act(action="chat", source="typed", instruction="hi"))[-1]["type"] == "error"
+    assert client.get("/me").json()["remaining"]["text_day"]["used"] == 0
+
+
+def test_answer_cut_off_at_the_cap_is_flagged(monkeypatch):
+    async def cut(model, messages, max_tokens=None, usage=None):
+        usage["finish_reason"] = "length"
+        yield "half an answer"
+
+    monkeypatch.setattr(main, "stream_chat", cut)
+    assert events(act(action="chat", source="typed", instruction="hi"))[-1].get("truncated") is True
+    async def whole(model, messages, max_tokens=None, usage=None):
+        usage["finish_reason"] = "stop"
+        yield "all of it"
+
+    monkeypatch.setattr(main, "stream_chat", whole)
+    assert "truncated" not in events(act(action="chat", source="typed", instruction="hello"))[-1]
+
+
+LP = "HQ furniture Ltd. makes tables and chairs. M1 has 200 hours, M2 400. Table | Chair: M1 7 | 4, M2 5 | 5. Profit Ksh 50 and Ksh 30. Maximise profit."
+
+
+def _two_stage_spy(monkeypatch, transcript=LP, answer="Answer: 0 tables, 50 chairs, Ksh 1,500.", fail_first=False):
+    calls = []
+
+    async def spy(model, messages, max_tokens=None, usage=None):
+        calls.append({"model": model, "messages": messages, "max": max_tokens, "effort": llm.reasoning_override.get()})
+        usage.update(prompt_tokens=100, completion_tokens=20, finish_reason="stop")
+        if len(calls) == 1 and fail_first:
+            raise RuntimeError("provider down")
+        yield transcript if len(calls) == 1 and not fail_first else answer
+
+    monkeypatch.setattr(main, "stream_chat", spy)
+    return calls
+
+
+def test_screenshot_question_is_read_by_vision_and_solved_by_the_text_model(monkeypatch):
+    calls = _two_stage_spy(monkeypatch)
+    ev = events(act(action="chat", source="screen_visual", text="", instruction="just give the answer", image_b64=JPEG))
+    kinds = [e["type"] for e in ev]
+    assert kinds[:3] == ["phase", "screen_text", "phase"] and kinds[-1] == "done"
+    assert [e["phase"] for e in ev if e["type"] == "phase"] == ["reading", "solving"]
+    assert next(e for e in ev if e["type"] == "screen_text")["text"] == LP
+    assert "".join(e.get("t", "") for e in ev if e["type"] == "delta") == "Answer: 0 tables, 50 chairs, Ksh 1,500."
+    read, solve = calls
+    assert read["effort"] is None and solve["effort"] == settings.solve_reasoning_effort  # more thinking for the calculation than the global default
+    assert read["model"] == settings.vision_model and any(p["type"] == "image_url" for p in read["messages"][-1]["content"])
+    assert "Do NOT answer" in read["messages"][-1]["content"][0]["text"] and read["max"] == settings.max_transcript_tokens
+    assert solve["model"] == settings.text_model_for("free")  # the reasoning model does the maths
+    body = solve["messages"][-1]["content"]
+    assert isinstance(body, str) and LP in body and "just give the answer" in body  # same shape a highlighted question has
+    assert client.get("/me").json()["remaining"]["visual_week"]["used"] == 1  # one screenshot analysis, not two
+
+
+def test_question_about_the_picture_itself_stays_with_the_vision_model(monkeypatch):
+    calls = _two_stage_spy(monkeypatch, transcript="a bar chart", answer="Blue.")
+    ev = events(act(action="chat", source="screen_visual", text="", instruction="what colour is the biggest bar in the chart?", image_b64=JPEG))
+    assert len(calls) == 1 and calls[0]["model"] == settings.vision_model
+    assert "phase" not in [e["type"] for e in ev]
+
+
+def test_solver_setting_vision_keeps_the_one_call_path(monkeypatch):
+    monkeypatch.setattr(settings, "screen_solver", "vision")
+    calls = _two_stage_spy(monkeypatch, answer="direct")
+    events(act(action="chat", source="screen_visual", text="", instruction="just give the answer", image_b64=JPEG))
+    assert len(calls) == 1 and calls[0]["model"] == settings.vision_model
+
+
+def test_if_reading_fails_the_vision_model_answers_directly(monkeypatch):
+    calls = _two_stage_spy(monkeypatch, answer="direct answer", fail_first=True)
+    ev = events(act(action="chat", source="screen_visual", text="", instruction="just give the answer", image_b64=JPEG))
+    assert len(calls) == 2 and calls[1]["model"] == settings.vision_model
+    assert "".join(e.get("t", "") for e in ev if e["type"] == "delta") == "direct answer" and ev[-1]["type"] == "done"
+
+
+def test_if_the_transcript_is_empty_the_vision_model_answers_directly(monkeypatch):
+    calls = _two_stage_spy(monkeypatch, transcript="  ", answer="direct answer")
+    ev = events(act(action="chat", source="screen_visual", text="", instruction="just give the answer", image_b64=JPEG))
+    assert len(calls) == 2 and calls[1]["model"] == settings.vision_model and ev[-1]["type"] == "done"
+
+
+def test_system_prompt_asks_for_plain_text_maths():
+    from app.actions import SYSTEM
+    assert "never LaTeX" in SYSTEM and "Answer:" in SYSTEM

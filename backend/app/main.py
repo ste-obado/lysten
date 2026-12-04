@@ -11,20 +11,21 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import account, cache, db, guard, http, payments
-from .screenblock import ScreenFilter
+from .screenblock import ScreenFilter, clean_transcript
 from .dev import dev_enabled, router as dev_router
-from .actions import ACTIONS, build_messages, max_tokens_for
+from .actions import ACTIONS, NEED_IMAGE, build_messages, max_tokens_for, solve_messages, transcribe_messages, wants_two_stage
 from .auth import current_user, verified_user
 from .config import settings
 from .db import get_profile, revoke_payment
 from .limits import (PLANS, TIER_NAMES, TIERS, CapacityError, LimitError, consume, refund, remaining,
                      reserve_tokens, settle_tokens, tokens_left)
-from .llm import complete, estimate_tokens, stream_chat
+from .llm import reasoning_override, complete, estimate_tokens, stream_chat
 from .store import kv
 
 # Without this, INFO lines (the per-request usage log) are silently dropped.
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("lysten")
+APP_VERSION = "v14"  # shown by /health, so you can tell which build is actually running
 SSE = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
 
@@ -88,7 +89,7 @@ class Msg(BaseModel):
 class ActReq(BaseModel):
     action: str
     source: Literal["typed", "selection", "screen_ocr", "screen_visual"] = "selection"
-    text: str = Field("", max_length=6000)
+    text: str = Field("", max_length=12000)
     instruction: str = Field("", max_length=500)
     language: str = Field("English", max_length=30)
     image_b64: str | None = Field(None, max_length=6_000_000)
@@ -135,7 +136,7 @@ def validate(req: ActReq) -> dict:
 
 @app.get("/health")
 async def health():
-    return {"ok": True}
+    return {"ok": True, "version": APP_VERSION, "screen_solver": settings.screen_solver}
 
 
 @app.get("/ready")
@@ -267,21 +268,67 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
         status = "cancelled"  # stays this if the app pressed Stop or went away mid-answer
         # A typed request about a screenshot begins with a hidden transcript of what the model saw (see screenblock.py).
         sf = ScreenFilter() if (req.action == "chat" and req.image_b64) else None
+        use_model, use_messages, extra_tok = model, messages, 0
         try:
-            async for chunk in stream_chat(model, messages, max_out, usage):
-                if first is None:
-                    first = time.perf_counter() - t0
-                out = sf.feed(chunk) if sf else chunk
-                if out:
+            if wants_two_stage(req):
+                # Stage 1: the vision model only READS the screenshot. Stage 2: the reasoning text model answers from that text,
+                # the same way it answers a highlighted question. A vision model asked for 'just the answer' tends to guess.
+                try:
+                    yield sse({"type": "phase", "phase": "reading"})
+                    tmodel, tmsgs = transcribe_messages(req)
+                    tusage: dict = {}
+                    raw: list[str] = []
+                    async for chunk in stream_chat(tmodel, tmsgs, settings.max_transcript_tokens, tusage):
+                        raw.append(chunk)
+                    transcript = clean_transcript("".join(raw))
+                    tp, tc = tusage.get("prompt_tokens") or 0, tusage.get("completion_tokens") or 0
+                    extra_tok = tp + tc
+                    log_usage(uid, tier, req, tmodel, "read", tp, tc, round((time.perf_counter() - t0) * 1000), tusage.get("finish_reason"))
+                    if len(transcript) >= 8:
+                        use_model, use_messages = solve_messages(req, tier, transcript)
+                        sf = None
+                        reasoning_override.set(settings.solve_reasoning_effort)  # a calculation deserves more thinking than a quick explanation
+                        yield sse({"type": "screen_text", "text": transcript})
+                        yield sse({"type": "phase", "phase": "solving"})
+                except Exception:
+                    log.exception("reading the screenshot failed; the vision model will answer directly")
+            if req.source == "screen_ocr" and dev_enabled():
+                logging.getLogger("lysten").info("DEBUG_OCR %r", req.text)  # dev only: it is the user's screen content
+            for attempt in (1, 2):  # the provider sometimes returns nothing: one quiet retry before the user sees an error
+                held, hold = "", req.source == "screen_ocr"  # an OCR answer may be just NEED_IMAGE: hold the first few characters back
+                if attempt == 2 and sf is not None:
+                    sf = ScreenFilter()
+                async for chunk in stream_chat(use_model, use_messages, max_out, usage):
+                    if first is None:
+                        first = time.perf_counter() - t0
+                    out = sf.feed(chunk) if sf else chunk
+                    if not out:
+                        continue
+                    if hold:
+                        held += out
+                        probe = held.lstrip()
+                        if len(probe) < len(NEED_IMAGE) and NEED_IMAGE.startswith(probe):
+                            continue  # could still turn into the marker
+                        hold = False
+                        if probe.startswith(NEED_IMAGE):
+                            status = "need_image"  # the text was not good enough: the app resends with the screenshot. Nothing is counted.
+                            yield sse({"type": "need_image"})
+                            return
+                        out = held
                     parts.append(out)
                     yield sse({"type": "delta", "t": out})
+                if hold and held.strip():  # the answer ended while still short
+                    parts.append(held)
+                    yield sse({"type": "delta", "t": held})
+                if "".join(parts).strip():
+                    break
             if sf:
                 tail = sf.finish()
                 if tail:
                     parts.append(tail)
                     yield sse({"type": "delta", "t": tail})
                 if sf.text and "".join(parts).strip():
-                    yield sse({"type": "screen_text", "text": sf.text[:6000]})
+                    yield sse({"type": "screen_text", "text": sf.text[:12000]})
             answer = "".join(parts)
             if not answer.strip():
                 status = "empty"
@@ -292,8 +339,10 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
                 await cache.put(ckey, answer)
             done = {"type": "done", "cached": False, "tier": tier, "remaining": await remaining(uid, tier)}
             if dev_enabled():
-                done["debug"] = {"model": model, "source": req.source, "first_token_ms": round((first or 0) * 1000),
+                done["debug"] = {"model": use_model, "source": req.source, "first_token_ms": round((first or 0) * 1000),
                                  "total_ms": round((time.perf_counter() - t0) * 1000), "chars": len(answer)}
+            if usage.get("finish_reason") == "length":
+                done["truncated"] = True  # the app tells the user the answer was cut off
             yield sse(done)
         except Exception:
             log.exception("llm failure")
@@ -311,9 +360,9 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
                     ctok = usage.get("completion_tokens") or int(len(answer) / 3 * 1.5)  # allow for hidden reasoning
                 else:
                     ptok, ctok = (usage.get("prompt_tokens") or 0), 0
-                await settle_tokens(res, ptok + ctok if (delivered or usage) else 0)
+                await settle_tokens(res, ptok + ctok + extra_tok if (delivered or usage or extra_tok) else 0)
                 await guard.release_stream(uid)
-                log_usage(uid, tier, req, model, status, ptok, ctok,
+                log_usage(uid, tier, req, use_model, status, ptok, ctok,
                           round((time.perf_counter() - t0) * 1000), usage.get("finish_reason"))
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers=SSE)

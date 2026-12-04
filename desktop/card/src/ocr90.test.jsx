@@ -64,3 +64,36 @@ describe('image allowance used up', () => {
     expect(acts.length).toBe(1); expect(hook.result.current.notice.text).toMatch(/visual analyses/);
   });
 });
+
+describe('incomplete OCR: a question stem with no options', () => {
+  it('goes to the image first even at 95% confidence (real Q6 log strings)', async () => {
+    for (const text of [
+      'Question 6\nHow do you correctly encode the string [E315 aed using HTML entities?\nx',
+      'Question 6\nHow do you correctly encode the string [E315 aed using HTML entities?\n| X',
+    ]) {
+      await start(shot({ text, confidence: 95 }));
+      const r = await ask('just give the answer', false);
+      expect(r.useImage).toBe(true); expect(r.source).toBe('screen_visual');
+    }
+  });
+  it('a complete question at 95% still stays on the fast text path', async () => {
+    await start(shot({ text: T, confidence: 95 }));
+    const r = await ask('just give the answer', false);
+    expect(r.useImage).toBe(false); expect(r.source).toBe('screen_ocr');
+  });
+});
+
+describe('a custom action chip on an incomplete screenshot', () => {
+  it('uses the image, like a typed question (real log: custom + screen_ocr + stem only)', async () => {
+    await start(shot({ text: 'Question 6\nHow do you correctly encode the string [E315 aed using HTML entities?\n\u2014\u2014\u2014\u2014\u2014\u2014\u2014\u2014', confidence: 96 }));
+    await act(async () => { hook.result.current.run('custom', { instruction: 'just give the answer', name: 'Answer' }); });
+    const r = acts[acts.length - 1];
+    expect(r.useImage).toBe(true); expect(r.source).toBe('screen_visual'); expect(r.action).toBe('chat');
+  });
+  it('a complete screenshot keeps the custom action on the text path', async () => {
+    await start(shot({ text: T, confidence: 96 }));
+    await act(async () => { hook.result.current.run('custom', { instruction: 'just give the answer', name: 'Answer' }); });
+    const r = acts[acts.length - 1];
+    expect(r.useImage).toBe(false); expect(r.action).toBe('custom'); expect(r.source).toBe('screen_ocr');
+  });
+});

@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextvars import ContextVar
 from typing import AsyncIterator
 
 from .config import settings
@@ -41,6 +42,10 @@ def estimate_tokens(messages: list[dict]) -> int:
     return n // 3 + 20
 
 
+# Set for one request to give its answer more reasoning than the global default (see main.py, the screenshot solving stage).
+reasoning_override: ContextVar = ContextVar("reasoning_override", default=None)
+
+
 async def stream_chat(
     model: str, messages: list[dict], max_tokens: int | None = None, usage: dict | None = None
 ) -> AsyncIterator[str]:
@@ -63,8 +68,9 @@ async def stream_chat(
         "max_tokens": min(max_tokens or settings.max_output_tokens, max(settings.max_output_tokens, settings.max_doc_tokens)),
         "temperature": 0.3,
     }
-    if settings.reasoning_effort and model in settings.all_text_models:
-        payload["reasoning_effort"] = settings.reasoning_effort
+    effort = reasoning_override.get() or settings.reasoning_effort
+    if effort and model in settings.all_text_models:
+        payload["reasoning_effort"] = effort
     headers = {"Authorization": f"Bearer {settings.groq_api_key}"}
     async with client().stream(
         "POST", f"{settings.groq_base}/chat/completions", json=payload, headers=headers

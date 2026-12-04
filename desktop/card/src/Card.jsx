@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useCard } from './useCard.js';
 import { KIND_NAME } from './context.js';
+import { MATH_MARK, cleanMath } from './math.js';
 import { LANGS, PRIMARY, REMAIN_LABEL, SCREEN, SCREEN_MORE, SIZE_NAME, WORK, WRITE, contextTip, oneLine, toPlain } from './lib.js';
 
 // ---------- icons (16px grid, drawn with currentColor so both themes work) ----------
@@ -82,11 +83,28 @@ function Table({ rows }) {
   );
 }
 
-function MarkdownAnswer({ text }) {
-  const lines = String(text || '').replace(/\r/g, '').split('\n');
+const THINK_WORDS = ['Thinking', 'Contemplating', 'Working it out', 'Checking the details'];
+const PHASE_LABEL = { reading: 'Reading your screenshot', solving: 'Working it out' };
+// Shown from the moment you ask until the first words arrive. The server says which stage it is in (reading the screenshot, then solving).
+export function Thinking({ phase }) {
+  const [i, setI] = useState(0);
+  useEffect(() => { const t = setInterval(() => setI((v) => v + 1), 2200); return () => clearInterval(t); }, []);
+  const label = PHASE_LABEL[phase] || THINK_WORDS[i % THINK_WORDS.length];
+  return (
+    <div className="thinking" role="status" aria-live="polite">
+      <span className="orb" aria-hidden="true" />
+      <span className="think-label" key={label}>{label}</span>
+      <span className="dots" aria-hidden="true"><i /><i /><i /></span>
+    </div>
+  );
+}
+
+export function MarkdownAnswer({ text }) {
+  const lines = cleanMath(text).replace(/\r/g, '').split('\n');
+  let math = [];
   const blocks = []; let paragraph = []; let list = []; let code = []; let inCode = false; let codeLang = ''; let table = [];
-  const flushParagraph = () => { if (paragraph.length) { blocks.push(<p key={`p${blocks.length}`}><InlineMarkdown text={paragraph.join(' ')} /></p>); paragraph = []; } };
-  const flushList = () => { if (list.length) { const ordered = list[0].ordered; const Tag = ordered ? 'ol' : 'ul'; blocks.push(<Tag key={`l${blocks.length}`}>{list.map((item, i) => <li key={i}><InlineMarkdown text={item.text} /></li>)}</Tag>); list = []; } };
+  const flushParagraph = () => { if (paragraph.length) { blocks.push(<p key={`p${blocks.length}`}><InlineMarkdown text={paragraph.join('\n')} /></p>); paragraph = []; /* each line the model wrote stays a line: see .markdown p */ } };
+  const flushList = () => { if (list.length) { const ordered = list[0].ordered; const Tag = ordered ? 'ol' : 'ul'; blocks.push(<Tag key={`l${blocks.length}`} {...(ordered && list[0].n > 1 ? { start: list[0].n } : {})}>{list.map((item, i) => <li key={i}><InlineMarkdown text={item.text} /></li>)}</Tag>); list = []; } };
   const flushTable = () => {
     if (!table.length) return;
     const rows = table.filter((l) => !isSeparator(l)).map(splitRow);
@@ -95,7 +113,10 @@ function MarkdownAnswer({ text }) {
     table = [];
   };
   const flushCode = () => { blocks.push(<CodeBlock key={`c${blocks.length}`} code={code.join('\n')} lang={codeLang} />); code = []; inCode = false; codeLang = ''; };
+  const flushMath = () => { if (math.length) { blocks.push(<div key={`m${blocks.length}`} className="math">{math.map((l, i) => <div key={i}>{l}</div>)}</div>); math = []; } };
   lines.forEach((line) => {
+    if (line.startsWith(MATH_MARK)) { flushParagraph(); flushList(); flushTable(); math.push(line.slice(1)); return; }
+    flushMath();
     const fence = line.match(/^\s*```\s*([\w+-]*)/);
     if (fence) { flushParagraph(); flushList(); flushTable(); if (inCode) flushCode(); else { inCode = true; codeLang = fence[1]; } return; }
     if (inCode) { code.push(line); return; }
@@ -105,12 +126,12 @@ function MarkdownAnswer({ text }) {
     const heading = line.match(/^\s{0,3}(#{1,3})\s+(.+)$/);
     if (heading) { flushParagraph(); flushList(); const Tag = `h${heading[1].length}`; blocks.push(<Tag key={`h${blocks.length}`}><InlineMarkdown text={heading[2]} /></Tag>); return; }
     const item = line.match(/^\s*(?:([-*+])|(\d+)[.)])\s+(.+)$/);
-    if (item) { flushParagraph(); const ordered = !!item[2]; if (list.length && list[0].ordered !== ordered) flushList(); list.push({ ordered, text: item[3] }); return; }
+    if (item) { flushParagraph(); const ordered = !!item[2]; if (list.length && list[0].ordered !== ordered) flushList(); list.push({ ordered, n: ordered ? Number(item[2]) : 0, text: item[3] }); return; }
     if (/^\s*>/.test(line)) { flushParagraph(); flushList(); blocks.push(<blockquote key={`q${blocks.length}`}><InlineMarkdown text={line.replace(/^\s*>\s?/, '')} /></blockquote>); return; }
     if (/^\s*---+\s*$/.test(line)) { flushParagraph(); flushList(); blocks.push(<hr key={`r${blocks.length}`} />); return; }
     flushList(); paragraph.push(line.trim());
   });
-  flushParagraph(); flushList(); flushTable();
+  flushMath(); flushParagraph(); flushList(); flushTable();
   if (inCode && code.length) flushCode();
   return <div className="markdown">{blocks}</div>;
 }
@@ -339,7 +360,9 @@ function Thread({ s }) {
         const settled = m.status !== 'streaming';
         return (
           <div key={m.key} className="reply">
-            <div className={`answer${m.status === 'streaming' ? ' streaming' : ''}`}><MarkdownAnswer text={m.text} /></div>
+            {m.status === 'streaming' && !m.text
+              ? <Thinking phase={m.phase} />
+              : <div className={`answer${m.status === 'streaming' ? ' streaming' : ''}`}><MarkdownAnswer text={m.text} /></div>}
             {m.status === 'stopped' && <span className="tag">Stopped</span>}
             {m === lastAi && settled && (
               <div className="tools-row">

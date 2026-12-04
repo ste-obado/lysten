@@ -1,4 +1,6 @@
 """Action catalogue: prompts, what input each needs, and whether results can replace the selection."""
+import re
+
 from .config import settings
 
 SYSTEM = (
@@ -13,6 +15,9 @@ SYSTEM = (
     "If the user asks 'are you sure' or says your answer is wrong, re-check it against the question in the context, then say plainly what you now think and why, in one line. "
     "Do not just agree and do not just repeat yourself. "
     "If the user only asks for 'the answer', give the answer only, with the question number when there are several; if several questions are shown, answer each in a numbered list. "
+    "Write maths and calculations in plain text a person can read: never LaTeX, never \\( \\), \\[ \\] or $ signs. Use symbols such as × ÷ ± ≤ ≥ ² ³ √, and write fractions as a/b. "
+    "For a calculation, put each step on its own line, in order, with a few words on what it does, and put the final result on its own line starting with 'Answer:'. "
+    "Put spaces around operators (2T + 4S + 2C ≤ 92, T = 22). For an optimisation problem write 'Maximise' or 'Minimise' with the objective, 'Subject to' with one constraint per line, then each variable's value on its own line. "
     "Reply in the language the user writes in, unless asked otherwise."
 )
 # Used instead of the normal chat prompt when the user asked for a Word/PDF file (the app saves the reply).
@@ -65,10 +70,12 @@ ACTIONS = {
 }
 
 
+NEED_IMAGE = "NEED_IMAGE"  # the one word the model answers with when the OCR text cannot be trusted; the server turns it into an event, the app resends with the image
 OCR_NOTE = (
     "The context below is text read from a screenshot by OCR. You were given this text, not the image. OCR often misreads symbols, code, "
-    "punctuation and unusual strings. If a part looks garbled or does not make sense (for example random characters where a clear string "
-    "should be), say so in one line and suggest asking again so the screenshot itself is used. Do not guess what it was meant to say."
+    "punctuation, subscripts and unusual strings, and it can drop options, table rows or the last lines. If a part looks garbled, if the "
+    f"question is cut off or has missing information (answer options, table values, numbers, the actual task), reply with exactly {NEED_IMAGE} "
+    "and nothing else. Do not guess what it was meant to say."
 )
 
 SCREEN_TRANSCRIPT = (
@@ -84,6 +91,41 @@ SCREEN_CHAT = (
     "'step by step', or a short reply). You cannot create files. If the user asks for a PDF or Word file, "
     "just write the full content as your answer: the app saves it."
 )
+
+
+TRANSCRIBE_ONLY = (
+    "Copy all the text in this screenshot exactly as written. Include every question, every answer option, every number, and the contents of any table "
+    "(one row per line, cells separated by ' | '), keeping symbols, subscripts, code and punctuation exactly. "
+    "Describe a chart, diagram or figure in one short line in [brackets]. Do NOT answer, solve, explain or comment on anything. Output only the copied text."
+)
+SCREENSHOT_NOTE = (
+    "The context is the exact text copied from the user's screenshot: it is what they are looking at. Answer the question in it. "
+    "Work any calculation out carefully, then check the result against every condition in the question before you answer."
+)
+# A request that is about the picture itself (a chart, a colour, a drawing) needs the vision model to answer, not just to read.
+ABOUT_PICTURE = re.compile(r"\b(chart|graph|diagram|image|picture|photo|figure|screenshot|handwrit\w*|colou?rs?|circled?|arrows?|drawn|drawing|map|logo|icon)\b", re.I)
+
+
+def wants_two_stage(req) -> bool:
+    """A typed question about a screenshot: the vision model only reads it, a reasoning text model answers."""
+    return bool(settings.screen_solver == "text" and req.action == "chat" and req.image_b64
+                and not ABOUT_PICTURE.search(req.instruction or ""))
+
+
+def transcribe_messages(req) -> tuple[str, list[dict]]:
+    content = [
+        {"type": "text", "text": TRANSCRIBE_ONLY},
+        {"type": "image_url", "image_url": {"url": f"data:{req.mime};base64,{req.image_b64}"}},
+    ]
+    return settings.vision_model, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}]
+
+
+def solve_messages(req, tier: str, transcript: str) -> tuple[str, list[dict]]:
+    """The same messages a highlighted question gets, with the transcript as the highlighted text."""
+    as_text = req.model_copy(update={"image_b64": None, "text": transcript, "source": "selection"})
+    model, msgs = build_messages(as_text, tier)
+    msgs[-1] = {"role": "user", "content": f"{SCREENSHOT_NOTE}\n\n{msgs[-1]['content']}"}
+    return model, msgs
 
 
 def build_messages(req, tier: str = "free") -> tuple[str, list[dict]]:
@@ -134,9 +176,9 @@ def build_messages(req, tier: str = "free") -> tuple[str, list[dict]]:
 # model's hidden thinking counts against it, so these are not tight. If answers get cut off, the
 # "finish=length" warning in the logs shows which action needs more.
 MAX_OUT = {
-    "explain": 600, "summarize": 500, "simplify": 600, "define": 400, "extract_data": 600,
-    "debug_code": 800, "check_fine_print": 800, "reply_options": 500, "chat": 700, "custom": 700,
-    "explain_chart": 600, "explain_image": 600, "copy_table": 800, "copy_csv": 800, "mpesa_extract": 800,
+    "explain": 2500, "summarize": 2000, "simplify": 2500, "define": 1500, "extract_data": 2500,
+    "debug_code": 3000, "check_fine_print": 3000, "reply_options": 2000, "chat": 3000, "custom": 3000,
+    "explain_chart": 2500, "explain_image": 2500, "copy_table": 3000, "copy_csv": 3000, "mpesa_extract": 3000,
 }
 # Actions whose answer is about as long as the input: scale the cap to the input instead.
 SCALED = {"translate", "rewrite", "fix_grammar", "formal", "shorten"}
@@ -150,5 +192,5 @@ def max_tokens_for(req) -> int:
         # ~1 token per 3 chars in, up to 1.5x out for translation, plus room for reasoning.
         return min(settings.max_output_tokens, max(400, len(req.text) // 2 + 300))
     if req.action == "chat" and req.image_b64:
-        return settings.max_output_tokens  # step-by-step answers to several questions need room
-    return min(settings.max_output_tokens, MAX_OUT.get(req.action, 600))
+        return max(settings.max_output_tokens, settings.max_image_chat_tokens)  # worked solutions plus the model's hidden reasoning need room
+    return min(settings.max_output_tokens, MAX_OUT.get(req.action, 3000))

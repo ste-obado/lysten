@@ -27,15 +27,21 @@ class Settings:
     pro_text_model = os.getenv("PRO_TEXT_MODEL", "openai/gpt-oss-120b")
     vision_model = os.getenv("VISION_MODEL", "qwen/qwen3.8-27b")
     reasoning_effort = os.getenv("LLM_REASONING_EFFORT", "low")
-    max_output_tokens = int(os.getenv("MAX_OUTPUT_TOKENS", "800"))
-    max_doc_tokens = int(os.getenv("MAX_DOC_TOKENS", "2500"))  # full documents (Word/PDF requests) need room
+    max_output_tokens = int(os.getenv("MAX_OUTPUT_TOKENS", "3000"))
+    # Who solves a question typed about a screenshot: "text" = the vision model only reads the screenshot into text and the reasoning text model
+    # solves it (the same path a highlighted question takes); "vision" = the vision model reads and answers in one call.
+    solve_reasoning_effort = os.getenv("SOLVE_REASONING_EFFORT", "medium")  # the text model's effort when it answers from a screenshot (the default is "low" for everything else)
+    screen_solver = os.getenv("SCREEN_SOLVER", "text")
+    max_transcript_tokens = int(os.getenv("MAX_TRANSCRIPT_TOKENS", "1500"))
+    max_image_chat_tokens = int(os.getenv("MAX_IMAGE_CHAT_TOKENS", "2500"))  # answers about a screenshot: the vision model thinks before it writes
+    max_doc_tokens = int(os.getenv("MAX_DOC_TOKENS", "3000"))  # full documents (Word/PDF requests) need room
 
     redis_url = os.getenv("REDIS_URL", "")
 
     # Cost protection (all tunable from the environment).
     max_body_bytes = int(os.getenv("MAX_BODY_BYTES", "6500000"))      # whole request
     max_image_bytes = int(os.getenv("MAX_IMAGE_BYTES", "4000000"))    # decoded screenshot
-    max_input_chars = int(os.getenv("MAX_INPUT_CHARS", "9000"))       # text + question + history together
+    max_input_chars = int(os.getenv("MAX_INPUT_CHARS", "12000"))       # text + question + history together
     rate_user_per_min = int(os.getenv("RATE_USER_PER_MIN", "30"))
     rate_ip_per_min = int(os.getenv("RATE_IP_PER_MIN", "90"))
     max_streams_per_user = int(os.getenv("MAX_STREAMS_PER_USER", "2"))

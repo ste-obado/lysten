@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CHAT_CAP, IDLE_MS, LABEL, REPLACE, SIZES, TEXT_MAX, fileRequest, oneLine, ocrIsWeak, planChat, toPlain, VISUAL_WORDS } from './lib.js';
+import { CHAT_CAP, CHIP_ASK, IDLE_MS, LABEL, REPLACE, SIZES, TEXT_MAX, fileRequest, oneLine, ocrIsWeak, planChat, toPlain, VISUAL_WORDS } from './lib.js';
 import { addSelection, kindOf, labelOf, resolve, selTag, selectionPayload } from './context.js';
 
 const L = window.lysten;
@@ -149,6 +149,12 @@ export function useCard() {
   const run = useCallback(async (action, opts = {}) => {
     if (busyRef.current) return;
     let c = ctxRef.current;
+    // A text action (Explain, Summarize, a custom "just give the answer"...) on a screenshot with no usable text runs as a chat question about
+    // it. That path sends the image once, and later questions about the same screenshot reuse what the model read, so it costs nothing extra.
+    if (action !== 'chat' && !opts.visual && !opts.forceText && c.source === 'screen' && c.shotId && ocrIsWeak(c)) {
+      const instruction = action === 'custom' ? opts.instruction : action === 'translate' ? `Translate this into ${langRef.current}` : (CHIP_ASK[action] || `${LABEL[action] || action} this`);
+      return run('chat', { instruction, name: opts.name });
+    }
     const id = ++seq.current;
     const isChat = action === 'chat';
     clearUndoTimer();
@@ -159,6 +165,7 @@ export function useCard() {
     let plan = isChat ? planChat(c, opts.instruction || '') : null; // how a typed message is sent (see lib.js)
     let res = null; let visualShot = null; let autoVisual = false;
     if (opts.forceText && plan) plan = { ...plan, visual: false };
+    if (opts.forceImage && plan && c.source === 'screen') plan = { ...plan, visual: true }; // the text model said the OCR text is unusable
     if (isChat && !plan.pasted) {
       // Which highlight(s) is this about, and which earlier messages are worth sending? (context.js)
       const ch = chat.current;
@@ -176,7 +183,7 @@ export function useCard() {
         const done = !!sh && analysedRef.current.has(only.id);
         const usable = !!sh && (trusted || only.text.trim().length >= 15);
         const weak = !!sh && !trusted && ocrIsWeak({ text: only.text, confidence: sh.confidence });
-        const asked = !!sh && VISUAL_WORDS.test(plan.instruction);
+        const asked = !!sh && (VISUAL_WORDS.test(plan.instruction) || !!opts.forceImage);
         const lastAns = sh ? [...ch.messages].reverse().find((x) => x.role === 'assistant' && Array.isArray(x.sel) && x.sel.includes(only.id)) : null;
         const negative = !!sh && NEGATIVE.test(plan.instruction) && !(lastAns && lastAns.via === 'image');
         if (sh && !opts.forceText && (asked || !usable || (!done && (weak || negative)))) {
@@ -218,6 +225,11 @@ export function useCard() {
     }
   }, []);
 
+  // The text model answered NEED_IMAGE (garbled, cut off, options or table missing): ask the same question again with the screenshot, once.
+  const rerunWithImage = useRef(null);
+  rerunWithImage.current = (instruction) => run('chat', { instruction, forceImage: true,
+    note: 'The text read from your screen was incomplete, so Lysten used the screenshot itself.' });
+
   const rerunAsText = useRef(null);
   rerunAsText.current = (instruction) => run('chat', { instruction, forceText: true,
     note: 'Your image analysis allowance is used up, so this was answered from the text read on your screen. It may miss some words.' });
@@ -227,11 +239,13 @@ export function useCard() {
     if (!cur || ev.id !== cur.id) return; // late events from a stopped or replaced run are ignored
     if (ev.type === 'delta') {
       cur.text += ev.t; patch(cur.id, (m) => ({ ...m, text: cur.text }));
+    } else if (ev.type === 'phase') {
+      patch(cur.id, (m) => ({ ...m, phase: ev.phase }));
     } else if (ev.type === 'screen_text') {
       // What the vision model read in the screenshot. It replaces the OCR text from now on, so later questions need no new image.
       const ch = chat.current; const sel = cur.visualSel && ch.selections.find((x) => x.id === cur.visualSel);
       if (sel && typeof ev.text === 'string' && ev.text.trim()) {
-        sel.text = ev.text.slice(0, 6000); sel.kind = kindOf(sel.text); sel.label = labelOf(sel.text, sel.kind);
+        sel.text = ev.text.slice(0, 12000); sel.kind = kindOf(sel.text); sel.label = labelOf(sel.text, sel.kind);
         trustedRef.current.add(sel.id); analysedRef.current.add(sel.id); syncSels();
         if (ctxRef.current.selId === sel.id) { ctxRef.current = { ...ctxRef.current, text: sel.text }; setCtx(ctxRef.current); }
       }
@@ -239,6 +253,7 @@ export function useCard() {
       patch(cur.id, (m) => ({ ...m, status: 'done' })); setBusyBoth(false);
       if (cur.file && cur.text.trim()) saveDocRef.current(cur.file, cur.text); // they asked for a PDF/Word file: open Save
       setRemaining(ev.remaining); if (ev.tier) setTier(ev.tier); setDebug(ev.debug || null);
+      if (ev.truncated) setNotice({ kind: 'info', text: 'The answer was cut off. Type "continue" to get the rest.' });
       L.history.add({ action: cur.action, input: cur.input, output: cur.text });
       const ch = chat.current;
       ch.messages.push({ role: 'user', label: cur.label, content: cur.action === 'chat' ? cur.input : `[${cur.label}] ${oneLine(cur.input).slice(0, 500)}`, sel: cur.sel },
@@ -248,6 +263,9 @@ export function useCard() {
       if (lastRun.current) lastRun.current.pushed = true;
       L.chats.save(chatRecord(ch)).then(() => L.chats.list()).then(setSavedChats);
       if (ch.full) setNotice({ kind: 'info', text: `This chat is full (${CHAT_CAP} exchanges). Your next message starts a linked chat.` });
+    } else if (ev.type === 'need_image') {
+      dropTurn(cur.id); runRef.current = null; setBusyBoth(false);
+      if (cur.action === 'chat' && !cur.visual) setTimeout(() => rerunWithImage.current(cur.input), 0);
     } else if (ev.type === 'limit') {
       dropTurn(cur.id); runRef.current = null; setBusyBoth(false);
       // The image was chosen only because OCR was under 90%, and the image allowance is used up: answer from the OCR text instead of stopping.
