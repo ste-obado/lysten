@@ -135,7 +135,7 @@ def apply(sub: Sub, plan_id: str, ref: str, now: datetime) -> tuple[Sub, str, in
         return replace(sub, tier=plan["tier"], plan=plan_id, expires=now + grant, ref=ref), START, int(grant.total_seconds())
     if action == EXTEND:
         grant = _days(plan_id)
-        return replace(sub, expires=sub.expires + grant), EXTEND, int(grant.total_seconds())
+        return replace(sub, plan=plan_id, expires=sub.expires + grant), EXTEND, int(grant.total_seconds())
     if action == UPGRADE:
         # The old plan stops here. A scheduled downgrade is lower than the old plan, so it stays valid.
         grant = _days(plan_id) + credit(sub, plan_id, now)
@@ -154,6 +154,6 @@ def revoke(sub: Sub, effect: str, plan_id: str, ref: str, granted_secs: int, now
         return sub
     if effect in (START, UPGRADE, SCHEDULE) and sub.ref == ref:   # SCHEDULE: it has since become the running plan
         return settle(replace(sub, expires=now), now)
-    if effect == EXTEND and sub.plan == plan_id:
+    if effect == EXTEND and PLANS.get(plan_id, {}).get("tier") == PLANS.get(sub.plan, {}).get("tier") is not None:
         return settle(replace(sub, expires=sub.expires - timedelta(seconds=granted_secs)), now)
     return sub

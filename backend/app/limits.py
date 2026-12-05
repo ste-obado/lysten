@@ -18,12 +18,13 @@ EAT = timezone(timedelta(hours=3))
 # tokens_day = daily token budget (input + output, incl. screenshots). It protects you from a few
 # huge requests costing more than many small ones, which an action count alone cannot.
 TIERS = {
-    "free": {"text": 30, "shots": None, "visual_day": None, "visual_week": 3, "tokens_day": 60_000},
-    "go": {"text": 60, "shots": 8, "visual_day": 3, "visual_week": None, "tokens_day": 120_000},
-    "lite": {"text": 80, "shots": 12, "visual_day": 4, "visual_week": None, "tokens_day": 180_000},
-    "max": {"text": 120, "shots": 20, "visual_day": 6, "visual_week": None, "tokens_day": 300_000},
+    "free": {"text": 30, "shots": None, "visual_day": 5, "visual_week": None, "tokens_day": 90_000},
+    "go": {"text": 60, "shots": 14, "visual_day": 6, "visual_week": None, "tokens_day": 150_000},
+    "lite": {"text": 80, "shots": 18, "visual_day": 7, "visual_week": None, "tokens_day": 200_000},
+    "max": {"text": 120, "shots": 26, "visual_day": 8, "visual_week": None, "tokens_day": 300_000},
     "pro": {"text": 200, "shots": None, "visual_day": 20, "visual_week": None, "tokens_day": 500_000},
 }
+# Check what these allowances cost against what each plan earns with:  python tools/cost_check.py
 TIER_NAMES = {"free": "Free", "go": "Go", "lite": "Lite", "max": "Max", "pro": "Pro"}
 # Tier names used before the rename. Read-only: they keep old rows and in-flight payments working.
 LEGACY_TIERS = {"student": "lite"}
@@ -37,7 +38,11 @@ PLANS = {
 # One active subscription per user. Rank decides what a purchase means while a plan is active:
 # higher rank = upgrade (starts now), same = renewal (extends), lower = downgrade (scheduled for the end).
 TIER_RANK = {"free": 0, "go": 1, "lite": 2, "max": 3, "pro": 4}
-PLAN_OF_TIER = {p["tier"]: pid for pid, p in PLANS.items()}
+# A plan marked "retired": True is no longer sold, but it stays in PLANS so the people already on it, payments
+# already in flight and refunds keep working at the price they were bought at. To change a price, retire the plan
+# and add a new one (see DEPLOY.md, "Changing a price"). Each tier has exactly one plan on sale.
+OFFERED = {pid: p for pid, p in PLANS.items() if not p.get("retired")}
+PLAN_OF_TIER = {p["tier"]: pid for pid, p in OFFERED.items()}
 
 # Buying the plan you already have is only offered near the end of it (an early renewal).
 # Window = the smaller of this many days and a third of the plan's length (Pro/Max 3 days, Lite ~2.3 days, Go 8 hours).

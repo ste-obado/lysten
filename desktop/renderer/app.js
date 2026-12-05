@@ -233,7 +233,7 @@ async function renderProfile() {
     $('sLang').value = s.lang || 'English';
     $('sSize').value = s.textSize || 'md';
     $('sHotkey').value = prettyKey(s.hotkey || defaultHotkey);
-    $('sExpand').checked = s.actionsCollapsed === false;
+    $('sExpand').checked = s.actionsCollapsed !== true;
     $('autostart').checked = !!s.autostart;
   };
   paint(await L.settings.get());

@@ -23,7 +23,7 @@ class SettingsModel(BaseModel):
     theme: Literal["dark", "light", "system"] = "system"
     language: str = Field("English", min_length=1, max_length=30)  # default target for Translate
     text_size: Literal["small", "medium", "large"] = "medium"
-    actions_collapsed: bool = True  # chat card: actions row collapsed by default
+    actions_collapsed: bool = False  # chat card: actions open by default after a highlight or screenshot
     hotkey: str = ""
 
     @field_validator("hotkey")

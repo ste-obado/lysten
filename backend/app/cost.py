@@ -21,18 +21,23 @@ def main() -> int:
     enc = "utf-16" if head in (b"\xff\xfe", b"\xfe\xff") else "utf-8"
 
     agg = collections.defaultdict(lambda: [0, 0, 0, 0.0])  # calls, in, out, dollars
+    dec = json.JSONDecoder()
     with open(path, encoding=enc, errors="ignore") as f:
-        for line in f:
-            m = re.search(r"lysten usage (\{.*\})", line)
-            if not m:
-                continue
-            u = json.loads(m.group(1))
-            pin, pout = PRICE.get(u["model"], (0, 0))
-            a = agg[(u["model"], u["src"], u["status"])]
-            a[0] += 1
-            a[1] += u["in"]
-            a[2] += u["out"]
-            a[3] += (u["in"] * pin + u["out"] * pout) / 1e6
+        text = f.read()
+
+    # PowerShell Tee-Object wraps long lines at the terminal width, splitting JSON across lines.
+    for m in re.finditer(r"lysten usage (?=\{)", text):
+        chunk = re.sub(r"\r?\n", "", text[m.end():m.end() + 4096])
+        try:
+            u, _ = dec.raw_decode(chunk)
+        except json.JSONDecodeError:
+            continue
+        pin, pout = PRICE.get(u["model"], (0, 0))
+        a = agg[(u["model"], u["src"], u["status"])]
+        a[0] += 1
+        a[1] += u["in"]
+        a[2] += u["out"]
+        a[3] += (u["in"] * pin + u["out"] * pout) / 1e6
 
     if not agg:
         print("No 'lysten usage' lines found in", path)

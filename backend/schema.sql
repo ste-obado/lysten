@@ -159,8 +159,10 @@ begin
     select pi.tier_rank into v_cur_rank from public.plan_info(c_plan) pi;
     if v_rank = v_cur_rank then
       -- Same plan again: the same plan runs longer. The daily allowance does not change.
+      -- A renewal moves you onto the plan just bought, so a repriced plan takes over from the old one.
       v_action := 'extend';
       v_granted := v_days * 86400;
+      c_plan := v_plan;
       c_exp := c_exp + make_interval(secs => v_granted);
     elsif v_rank > v_cur_rank then
       -- Upgrade: the higher plan replaces the current one now; what is left of the old one is credited as extra days.
@@ -200,7 +202,7 @@ security definer
 set search_path = public
 as $fn$
 declare
-  v_uid uuid; v_plan text; v_effect text; v_granted integer; v_done timestamptz; v_days integer; v_legacy boolean;
+  v_uid uuid; v_plan text; v_effect text; v_granted integer; v_done timestamptz; v_days integer; v_legacy boolean; v_ptier text; v_ctier text;
   v_now timestamptz := now();
   c_tier text; c_plan text; c_exp timestamptz; c_ref text; c_next text; c_next_ref text; s record;
 begin
@@ -213,7 +215,7 @@ begin
 
   -- Payments from before this model have no effect recorded; they each ADDED their days to the member's time.
   v_legacy := v_effect is null;
-  select pi.days into v_days from public.plan_info(v_plan) pi;
+  select pi.days, pi.tier into v_days, v_ptier from public.plan_info(v_plan) pi;
   v_effect := coalesce(v_effect, 'extend');
   v_granted := coalesce(v_granted, coalesce(v_days, 0) * 86400);
 
@@ -225,12 +227,13 @@ begin
   end if;
   select * into s from public.settle_subscription(c_tier, c_plan, c_exp, c_ref, c_next, c_next_ref, v_now);
   c_tier := s.s_tier; c_plan := s.s_plan; c_exp := s.s_exp; c_ref := s.s_ref; c_next := s.s_next; c_next_ref := s.s_next_ref;
+  select pi.tier into v_ctier from public.plan_info(c_plan) pi;
 
   if v_effect = 'schedule' and c_next_ref = p_reference then
     c_next := null; c_next_ref := null;                        -- the waiting downgrade is cancelled
   elsif c_tier <> 'free' and v_effect in ('start', 'upgrade', 'schedule') and c_ref = p_reference then
     c_exp := v_now;                                            -- the plan this payment started ends now
-  elsif c_tier <> 'free' and v_effect = 'extend' and (c_plan = v_plan or v_legacy) then
+  elsif c_tier <> 'free' and v_effect = 'extend' and (c_plan = v_plan or v_legacy or v_ctier = v_ptier) then
     c_exp := c_exp - make_interval(secs => v_granted);         -- the extra time it added is taken back
   end if;
   select * into s from public.settle_subscription(c_tier, c_plan, c_exp, c_ref, c_next, c_next_ref, v_now);

@@ -19,13 +19,30 @@ class Settings:
     groq_api_key = os.getenv("GROQ_API_KEY", "")
     groq_base = os.getenv("GROQ_BASE", "https://api.groq.com/openai/v1")
     text_model = os.getenv("TEXT_MODEL", "openai/gpt-oss-20b")
-    # Text model per plan. Empty = use TEXT_MODEL. Pro defaults to the larger model of the same family,
+    # Text model per plan. Empty = use TEXT_MODEL. Max and Pro default to the larger model of the same family,
     # so prompts and reasoning behave the same way. Visual analysis uses VISION_MODEL on every plan.
     go_text_model = os.getenv("GO_TEXT_MODEL", "")
     lite_text_model = os.getenv("LITE_TEXT_MODEL", "")
-    max_text_model = os.getenv("MAX_TEXT_MODEL", "")
+    max_text_model = os.getenv("MAX_TEXT_MODEL", "openai/gpt-oss-120b")  # Max answers with the large model too
     pro_text_model = os.getenv("PRO_TEXT_MODEL", "openai/gpt-oss-120b")
     vision_model = os.getenv("VISION_MODEL", "qwen/qwen3.8-27b")
+    # ---- Where the screenshot is read (the vision model) ----
+    # Text answers always go to Groq. The vision model can live on another OpenAI-compatible provider
+    # (OpenRouter, Google, ...): set VISION_BASE, VISION_API_KEY and VISION_MODEL. Leave them empty and the
+    # vision model stays on Groq exactly as before.
+    # A second vision model takes over by itself when the first is rate limited, down, out of credit or refuses the key
+    # (before any answer text has been sent). Empty = no stand-in.
+    vision_fallback_model = os.getenv("VISION_FALLBACK_MODEL", "")
+    # Reasoning for the vision model. Reading a screenshot is copying, so it does not need to think: "none" saves
+    # the hidden reasoning tokens (billed as output). Direct answers about a picture (a chart, a drawing) may think a little.
+    # Empty = send no reasoning setting at all.
+    vision_read_reasoning = os.getenv("VISION_READ_REASONING", "none")
+    vision_reasoning = os.getenv("VISION_REASONING", "low")
+    # OpenRouter only. "deny" = only providers that promise not to store or train on prompts. Students' screenshots
+    # can hold personal data, so this is on by default. OPENROUTER_PROVIDERS = optional comma list, tried in this order.
+    openrouter_data_collection = os.getenv("OPENROUTER_DATA_COLLECTION", "deny")
+    openrouter_zdr = _flag("OPENROUTER_ZDR")  # true = zero-data-retention endpoints only (fewer providers)
+    openrouter_providers = [x.strip() for x in os.getenv("OPENROUTER_PROVIDERS", "").split(",") if x.strip()]
     reasoning_effort = os.getenv("LLM_REASONING_EFFORT", "low")
     max_output_tokens = int(os.getenv("MAX_OUTPUT_TOKENS", "3000"))
     # Who solves a question typed about a screenshot: "text" = the vision model only reads the screenshot into text and the reasoning text model
@@ -63,7 +80,34 @@ class Settings:
 
     paystack_secret = os.getenv("PAYSTACK_SECRET_KEY", "")
     paystack_callback_url = os.getenv("PAYSTACK_CALLBACK_URL", "")
+    # A paid checkout that cannot be applied (two raced) is refunded through Paystack by itself, and you are told.
+    auto_refund_unapplied = os.getenv("AUTO_REFUND_UNAPPLIED", "true").lower() in ("1", "true", "yes")
+    # Slack/Discord incoming-webhook URL. Gets a message whenever money needs a human (failed refund, bad amount).
+    alert_webhook_url = os.getenv("ALERT_WEBHOOK_URL", "")
 
+
+    @property
+    def vision_base(self) -> str:
+        return (os.getenv("VISION_BASE", "") or self.groq_base).rstrip("/")
+
+    @property
+    def vision_key(self) -> str:
+        """The Groq key is only ever used for Groq: it is never sent to another provider."""
+        explicit = os.getenv("VISION_API_KEY") or os.getenv("OPENROUTER_API_KEY")
+        if explicit:
+            return explicit
+        return self.groq_api_key if self.vision_base == self.groq_base.rstrip("/") else ""
+
+    @property
+    def vision_fallback_base(self) -> str:
+        return (os.getenv("VISION_FALLBACK_BASE", "") or self.groq_base).rstrip("/")
+
+    @property
+    def vision_fallback_key(self) -> str:
+        explicit = os.getenv("VISION_FALLBACK_API_KEY")
+        if explicit:
+            return explicit
+        return self.groq_api_key if self.vision_fallback_base == self.groq_base.rstrip("/") else ""
 
     def text_model_for(self, tier: str) -> str:
         return {

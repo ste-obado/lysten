@@ -91,12 +91,14 @@ export function useCard() {
   const clearUndoTimer = () => { clearTimeout(undoTimer.current); undoTimer.current = 0; };
 
   // ---------- reading things from the main process ----------
-  const loadPrefs = useCallback(async () => {
+  // openIfContent: a new highlight or screenshot just arrived, so show the actions (unless the user switched that off in Settings).
+  const loadPrefs = useCallback(async (openIfContent = false) => {
     const s = await L.settings.get();
     const next = { theme: s.theme || 'system', textSize: SIZES.includes(s.textSize) ? s.textSize : 'md', lang: s.lang || 'English',
       hiddenActions: Array.isArray(s.hiddenActions) ? s.hiddenActions.filter((x) => typeof x === 'string').slice(0, 60) : [] };
     langRef.current = next.lang; applyPrefs(next); setPrefs(next);
-    if (!busyRef.current) setActionsOpen(s.actionsCollapsed === false); // the account's saved fold state
+    // Open by default: the point of a highlight or screenshot is to pick an action. Only an explicit "collapsed" in Settings keeps it shut.
+    if (!busyRef.current) setActionsOpen(s.actionsCollapsed === false || (openIfContent && s.actionsCollapsed !== true));
     setName(String(s.displayName || '').trim().split(/\s+/)[0] || ''); // first name only, for the greeting
   }, []);
 
@@ -130,7 +132,7 @@ export function useCard() {
     setSelPanelOpen(false);
     setNotice(null); setDebug(null); setActionsOpen(false); setMoreOpen(false); setEditing(false); setBusyBoth(false);
     setFocusTick((n) => n + 1);
-    loadPrefs(); checkAuth().then((ok) => ok && refreshMe());
+    loadPrefs(!!kept.text.trim() || kept.source === 'screen'); checkAuth().then((ok) => ok && refreshMe());
   }, [loadPrefs, checkAuth, refreshMe]);
 
   // A question about the highlights themselves is answered here: instant, no model call, no limit used.
@@ -496,7 +498,7 @@ export function useCard() {
     selections: sels.list, activeSel: sels.active, selPanelOpen, toggleSelPanel: () => setSelPanelOpen((v) => !v), activateSelection,
     savedChats, chatPanelOpen, chatQuery, setChatQuery, newConversation, openChatPanel, renameConversation, deleteConversation, resumeConversation,
     actionsOpen: actionsOpen && !busy, moreOpen, effectiveDark,
-    toggleActions: () => { if (busyRef.current) return; if (actionsOpen) setEditing(false); setActionsOpen(!actionsOpen); L.settings.set({ actionsCollapsed: actionsOpen }); },
+    toggleActions: () => { if (busyRef.current) return; if (actionsOpen) setEditing(false); setActionsOpen(!actionsOpen); }, // this card only; the lasting choice lives in Settings
     editing, toggleEditing: () => { setEditing((v) => !v); setMoreOpen(true); }, hideAction, restoreActions, removeCustom,
     toggleMore: () => setMoreOpen((v) => !v),
     run, ask, openLegal, showLocal, saveDoc, stop, regenerate, copy, replace, undo, toggleTheme, cycleSize, setLang, togglePin,

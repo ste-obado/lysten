@@ -51,3 +51,8 @@ Consistency, beta tag and policy links
   used the image is labelled "Looked at the screenshot image".
 - Tests: `npm test` in desktop/card (93).
 
+
+## v16
+- Quick actions now open by themselves after a highlight or a screenshot (card/src/useCard.js). Only an explicit "collapsed" in Settings keeps them shut;
+  the fold button in the card is for that card only and no longer saves a lasting choice. Settings checkbox reworded to match. Tests: autoopen.test.jsx.
+- lib/api.js: if the server closes the stream without finishing (restart, proxy cut) the card shows "The answer was interrupted" instead of "Thinking" forever.

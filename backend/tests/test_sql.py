@@ -291,3 +291,52 @@ def test_the_python_rules_give_the_same_answers_as_the_sql(db):
         tier, plan_id, secs, nxt = state(db, u)
         assert (tier, plan_id, nxt) == (s.tier, s.plan, s.next_plan), seq
         assert near(secs, (s.expires - now).total_seconds(), tol=30), seq
+
+
+# ---------- changing a price: the old plan stays next to the new one ----------
+
+@pytest.fixture(scope="module")
+def repriced_db():
+    """The same schema, but Max has been repriced: max_monthly (299) is still known, max_v2 (399) is the new one."""
+    server = pgserver.get_server(tempfile.mkdtemp(), cleanup_mode="stop")
+    old = "('max_monthly', 'max', 30, 299, 3)"
+    text = SCHEMA.read_text(encoding="utf-8")
+    assert old in text
+    with psycopg.connect(server.get_uri(), autocommit=True) as c:
+        c.execute("create role anon; create role authenticated; create role service_role;"
+                  "create schema auth; create table auth.users(id uuid primary key);"
+                  "create function auth.uid() returns uuid language sql as 'select null::uuid';")
+        c.execute(text.replace(old, old + ", ('max_v2', 'max', 30, 399, 3)"))
+        yield c
+
+
+def test_a_renewal_moves_onto_the_new_plan(repriced_db):
+    db = repriced_db
+    u = new_user(db)
+    pay(db, u, "max_monthly")
+    pass_time(db, u, 28)
+    action, _ = pay(db, u, "max_v2")
+    tier, plan, secs, _ = state(db, u)
+    assert action == "extend" and plan == "max_v2" and near(secs, 32 * DAY)
+
+
+def test_a_refunded_renewal_is_taken_back_even_after_a_repricing(repriced_db):
+    db = repriced_db
+    u = new_user(db)
+    pay(db, u, "max_monthly")
+    pass_time(db, u, 28)
+    _, ref = pay(db, u, "max_v2")
+    revoke(db, ref)
+    _, _, secs, _ = state(db, u)
+    assert near(secs, 2 * DAY)
+
+
+def test_upgrade_credit_uses_the_price_of_the_plan_the_person_is_on(repriced_db):
+    db = repriced_db
+    u = new_user(db)
+    pay(db, u, "max_monthly")               # bought at 299
+    pass_time(db, u, 15)                    # 15 days left
+    action, _ = pay(db, u, "pro_monthly")
+    _, _, secs, _ = state(db, u)
+    # 15 days x 299/30 = 149.5 KES = 5.6 days of Pro (799/30). At the new Max price (399) it would be 7.5 days.
+    assert action == "upgrade" and near(secs, (30 + 15 * 299 / 799) * DAY, tol=60)

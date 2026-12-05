@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 import anyio
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -17,15 +18,15 @@ from .actions import ACTIONS, NEED_IMAGE, build_messages, max_tokens_for, solve_
 from .auth import current_user, verified_user
 from .config import settings
 from .db import get_profile, revoke_payment
-from .limits import (PLANS, TIER_NAMES, TIERS, CapacityError, LimitError, consume, refund, remaining,
+from .limits import (OFFERED, PLANS, TIER_NAMES, TIERS, CapacityError, LimitError, consume, refund, remaining,
                      reserve_tokens, settle_tokens, tokens_left)
-from .llm import reasoning_override, complete, estimate_tokens, stream_chat
+from .llm import LLMError, reasoning_override, vision_reasoning_override, complete, estimate_tokens, stream_chat
 from .store import kv
 
 # Without this, INFO lines (the per-request usage log) are silently dropped.
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("lysten")
-APP_VERSION = "v14"  # shown by /health, so you can tell which build is actually running
+APP_VERSION = "v19"  # shown by /health, so you can tell which build is actually running
 SSE = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
 
@@ -40,6 +41,7 @@ async def lifespan(_: FastAPI):
     if settings.env == "prod":
         missing = [n for n, v in {
             "GROQ_API_KEY": settings.groq_api_key,
+            "VISION_API_KEY (or OPENROUTER_API_KEY)": settings.vision_key,
             "SUPABASE_URL": settings.supabase_url,
             "SUPABASE_SERVICE_KEY": settings.supabase_service_key,
             "SUPABASE_ANON_KEY or SUPABASE_JWT_SECRET": settings.supabase_anon_key or settings.supabase_jwt_secret,
@@ -136,7 +138,10 @@ def validate(req: ActReq) -> dict:
 
 @app.get("/health")
 async def health():
-    return {"ok": True, "version": APP_VERSION, "screen_solver": settings.screen_solver}
+    # Which provider reads screenshots, so a wrong .env is visible at a glance. No keys, only host and model names.
+    vision = {"model": settings.vision_model, "host": settings.vision_base.split("//")[-1].split("/")[0],
+              "fallback": settings.vision_fallback_model or None}
+    return {"ok": True, "version": APP_VERSION, "screen_solver": settings.screen_solver, "vision": vision}
 
 
 @app.get("/ready")
@@ -164,7 +169,7 @@ async def keepalive():
 
 @app.get("/plans")
 async def plans():
-    return {"plans": [{"id": k, **v, "name": TIER_NAMES[v["tier"]]} for k, v in PLANS.items()], "tiers": TIERS, "tier_names": TIER_NAMES}
+    return {"plans": [{"id": k, **v, "name": TIER_NAMES[v["tier"]]} for k, v in OFFERED.items()], "tiers": TIERS, "tier_names": TIER_NAMES}
 
 
 def _scheduled_view(p: dict) -> dict | None:
@@ -191,6 +196,17 @@ async def me(user: dict = Depends(current_user)):
         "remaining": await remaining(user["id"], p["tier"]),
         "tokens": await tokens_left(user["id"], p["tier"]),
     }
+
+
+def ai_error_message(e: Exception) -> str:
+    """Say the real reason. 'The AI is busy' for every failure hides bugs, and hides a rate limit you can fix."""
+    kind = getattr(e, "kind", "other") if isinstance(e, LLMError) else ("network" if isinstance(e, httpx.TransportError) else "other")
+    return {
+        "rate": "Lysten is handling a lot of requests right now. Try again in a few seconds.",
+        "too_large": "That was too much for the AI at once. Select less text or capture a smaller area.",
+        "network": "Lysten could not reach the AI. Try again in a moment.",
+        "auth": "The AI service is not available right now. We have been told. Try again later.",
+    }.get(kind, "Something went wrong on our side. Try again.")
 
 
 def limit_response(e: LimitError, tier: str) -> JSONResponse:
@@ -278,8 +294,12 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
                     tmodel, tmsgs = transcribe_messages(req)
                     tusage: dict = {}
                     raw: list[str] = []
-                    async for chunk in stream_chat(tmodel, tmsgs, settings.max_transcript_tokens, tusage):
-                        raw.append(chunk)
+                    vision_reasoning_override.set(settings.vision_read_reasoning)  # copying text needs no thinking: saves the hidden tokens
+                    try:
+                        async for chunk in stream_chat(tmodel, tmsgs, settings.max_transcript_tokens, tusage):
+                            raw.append(chunk)
+                    finally:
+                        vision_reasoning_override.set(None)  # a later direct answer by the vision model uses the normal setting
                     transcript = clean_transcript("".join(raw))
                     tp, tc = tusage.get("prompt_tokens") or 0, tusage.get("completion_tokens") or 0
                     extra_tok = tp + tc
@@ -296,8 +316,10 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
                 logging.getLogger("lysten").info("DEBUG_OCR %r", req.text)  # dev only: it is the user's screen content
             for attempt in (1, 2):  # the provider sometimes returns nothing: one quiet retry before the user sees an error
                 held, hold = "", req.source == "screen_ocr"  # an OCR answer may be just NEED_IMAGE: hold the first few characters back
-                if attempt == 2 and sf is not None:
-                    sf = ScreenFilter()
+                if attempt == 2:
+                    reasoning_override.set("low")  # an empty answer is often reasoning that used up the output cap: think less this time
+                    if sf is not None:
+                        sf = ScreenFilter()
                 async for chunk in stream_chat(use_model, use_messages, max_out, usage):
                     if first is None:
                         first = time.perf_counter() - t0
@@ -344,10 +366,10 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
             if usage.get("finish_reason") == "length":
                 done["truncated"] = True  # the app tells the user the answer was cut off
             yield sse(done)
-        except Exception:
+        except Exception as e:
             log.exception("llm failure")
             status = "error"
-            yield sse({"type": "error", "message": "The AI is busy right now. Try again in a moment."})
+            yield sse({"type": "error", "message": ai_error_message(e)})
         finally:
             # Runs on success, failure and Stop. Shielded so a cancelled request still settles its books.
             with anyio.CancelScope(shield=True):
@@ -432,14 +454,14 @@ class CheckoutReq(BaseModel):
 @app.get("/payments/quote")
 async def payment_quote(plan: str, user: dict = Depends(current_user)):
     """Preview before paying: action is start | extend | upgrade | schedule; 409 if this purchase is refused."""
-    if plan not in PLANS:
+    if plan not in OFFERED:
         raise HTTPException(400, "Unknown plan.")
     return await payments.quote(user, plan)
 
 
 @app.post("/payments/checkout")
 async def checkout(req: CheckoutReq, user: dict = Depends(current_user)):
-    if req.plan not in PLANS:
+    if req.plan not in OFFERED:
         raise HTTPException(400, "Unknown plan.")
     return await payments.init_checkout(user, req.plan)
 

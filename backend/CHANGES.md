@@ -174,3 +174,76 @@ The system prompt now says: never guess an answer to a question you were not sho
 - Text read by OCR (`source: screen_ocr`) now carries a note: it may be misread, you were given text and not the image, and if part of it looks
   garbled, say so and suggest asking again with the image instead of guessing.
 
+
+## v18
+- "The AI is busy" no longer covers every failure. app/llm.py retries 429/5xx/timeouts twice before the first byte (honours Retry-After), and on a 429
+  retries on the sibling model (Groq limits are per model). Errors carry a kind (rate, too_large, network, auth) and the app says which. Tests: tests/test_llm_retry.py.
+- A second try after an empty answer now thinks less (reasoning "low"), because empty answers are often reasoning that used up the output cap.
+- `actions_collapsed` now defaults to False (actions open). APP_VERSION corrected (it still said v14).
+
+
+## v19: cheaper screenshot reading, 5 analyses a day on Free, Max on the large model
+
+### What changed
+- **The screenshot reader can live on OpenRouter.** Text answers still go to Groq. New settings `VISION_BASE`, `VISION_API_KEY`,
+  `VISION_MODEL` point the vision model at another OpenAI-compatible provider. Leave them empty and nothing changes: the vision
+  model stays on Groq. The Groq key is never sent to another provider (a missing `VISION_API_KEY` is an error, not a fallback to the Groq key).
+- **Automatic stand-in.** `VISION_FALLBACK_MODEL` (default in `.env.prod.example`: the Groq Qwen you use today) takes over when the vision
+  provider is rate limited, down, out of credit (402), refuses the key (401/403) or does not know the model (404). Only before any text
+  reached the app, so a user never sees an answer twice. Text models are unchanged (the sibling-model retry on 429 still applies).
+- **No hidden thinking while reading.** The first stage only copies text out of the screenshot, so it now sends reasoning "none"
+  (`VISION_READ_REASONING`). On Groq's Qwen this was probably the biggest cost: hidden reasoning tokens are billed as output at $4 per 1M.
+  Direct answers about a picture (a chart) use `VISION_REASONING=low`. If a provider rejects the setting, the request is repeated once without it.
+- **Privacy on OpenRouter.** Requests ask only for providers that do not store or train on prompts (`OPENROUTER_DATA_COLLECTION=deny`).
+  `OPENROUTER_ZDR` and `OPENROUTER_PROVIDERS` give stricter control. Do not use Google's free quota for screenshots: Google may use free-tier
+  content to improve its products, and its terms bar apps likely to be used by under-18s on the unpaid tier.
+- **New limits.** Free now gets 5 screen analyses a day (it was 3 a week). One kind of cap everywhere (per day), growing with every plan:
+
+| Plan | Text/day | Screenshots/day | Screen analyses/day | Token budget/day | Text model |
+|---|---|---|---|---|---|
+| Free | 30 | no cap | **5** (was 3/week) | 90k (was 60k) | gpt-oss-20b |
+| Go | 60 | 14 (was 8) | **6** (was 3) | 150k (was 120k) | gpt-oss-20b |
+| Lite | 80 | 18 (was 12) | **7** (was 4) | 200k (was 180k) | gpt-oss-20b |
+| Max | 120 | 26 (was 20) | **8** (was 6) | 300k | **gpt-oss-120b** (was 20b) |
+| Pro | 200 | no cap | 20 | 500k | gpt-oss-120b |
+
+  Free's token budget went up because 5 analyses use roughly 40-50k tokens. The screenshot cap is never below the analysis cap, because every analysis also counts as a screenshot.
+- `GLOBAL_DAILY_TOKEN_CEILING` is 6M in `.env.prod.example` (it was 2M, which stops the whole service after about 220 analyses a day).
+- Out-of-credit (402) is now reported to the user as "the AI service is not available, we have been told" instead of a generic error, and is logged critical.
+- `/health` shows which host and model read screenshots, so a wrong `.env` is visible at once.
+- Fixed a misleading comment: screenshots are reserved at 4500 tokens (the code was right, the comment said 1500). The reservation is replaced by the real count afterwards.
+
+### Cost: please read before you deploy
+`python tools/cost_check.py` prints the worst case (a member uses EVERY limit EVERY day) from `app/limits.py`. Prices and token counts are my
+estimates; replace them with your own averages from the `usage {...}` log lines. At about KSh 130 per dollar:
+
+| | Groq Qwen today (thinking on) | OpenRouter Qwen3.6 35B, reasoning off |
+|---|---|---|
+| One full screen analysis (read + answer) | about KSh 1.3 | about KSh 0.3 |
+
+| Plan | Worst case, long answers | Margin | Worst case, usual answers | Margin |
+|---|---|---|---|---|
+| Go (KSh 20/day) | 5.7/day | 71% | 3.6/day | 82% |
+| Lite (KSh 99/week) | 51/week | 47% | 32/week | 67% |
+| Max (KSh 299/month) | 375/month | **-28%** | 232/month | 21% |
+| Pro (KSh 799/month) | 692/month | 12% | 435/month | 44% |
+| Free | 3.5/day | no revenue | 2.2/day | no revenue |
+
+**Max is the tight one**, because Max now answers with gpt-oss-120b. A member who maxes every limit every single day for 30 days, with long
+answers, would cost more than they pay. Most members use a small part of their limits, but check your real averages after a week. If Max stays
+negative, the options are: lower Max text from 120 to 100 per day, lower Max analyses, raise the Max price (see "Changing a price" in DEPLOY.md), or
+use `--typical` numbers once your logs show they are right.
+
+### Before you switch the reader to OpenRouter
+Run `tools/vision_bench.py` on 30-50 of your own screenshots (see the file header). Qwen3.6 35B A3B only has 3B active parameters, so it can
+misread handwriting or dense maths more than a larger model. Stage 2 answers from the text that stage 1 read, so a wrong digit there is a wrong answer.
+If the benchmark is not good enough, keep `VISION_BASE` empty (Groq) and still enjoy the reasoning-off saving.
+
+### New files
+`tools/cost_check.py` (worst-case cost per plan), `tools/vision_bench.py` (compare readers on your screenshots),
+`tests/test_vision_route.py` (routing, key safety, failover, reasoning, one end-to-end run), `tests/test_tools.py`.
+130 tests pass.
+
+### The desktop app
+No change needed. It already shrinks screenshots to 1568 px wide JPEG before sending, and it already knows the `visual_day` counter.
+One thing to do by hand: if your privacy text in `lib/legal.js` names Groq as the only AI provider, add OpenRouter (and the fallback) as processors of screenshots.

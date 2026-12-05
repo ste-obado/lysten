@@ -21,6 +21,34 @@ def _auth() -> dict:
     return {"Authorization": f"Bearer {settings.paystack_secret}"}
 
 
+def _sign_quote(reference: str, uid: str, plan: str, kes: int) -> str:
+    """Proof that WE quoted this amount for this reference. Metadata comes back from Paystack, so it is signed."""
+    msg = f"{reference}|{uid}|{plan}|{kes}".encode()
+    return hmac.new(settings.paystack_secret.encode(), msg, hashlib.sha256).hexdigest()
+
+
+async def alert(message: str) -> None:
+    """Money needs a human. Always logged; also sent to ALERT_WEBHOOK_URL (Slack/Discord) when it is set."""
+    log.critical(message)
+    if not settings.alert_webhook_url:
+        return
+    try:
+        await client().post(settings.alert_webhook_url, json={"text": message, "content": message})
+    except Exception:  # an alert must never break the webhook
+        log.exception("could not send the alert")
+
+
+async def refund(reference: str, why: str) -> bool:
+    """Full refund of one transaction through Paystack. The refund.processed webhook follows by itself."""
+    try:
+        r = await client().post(f"{PAYSTACK}/refund", json={"transaction": reference, "merchant_note": why},
+                                headers=_auth())
+        return r.status_code in (200, 201) and bool(r.json().get("status"))
+    except Exception:
+        log.exception("refund call failed for %s", reference)
+        return False
+
+
 async def quote(user: dict, plan_id: str) -> dict:
     """What buying this plan would do right now, or a 409 saying why it is refused.
 
@@ -46,7 +74,9 @@ async def init_checkout(user: dict, plan_id: str) -> dict:
         "amount": plan["kes"] * 100,  # Paystack uses the lowest unit (cents)
         "currency": "KES",
         "reference": reference,
-        "metadata": {"user_id": user["id"], "plan": plan_id},
+        # The price quoted NOW is saved with the payment, so a later price change cannot strand it.
+        "metadata": {"user_id": user["id"], "plan": plan_id, "amount_kes": plan["kes"],
+                     "quote_sig": _sign_quote(reference, user["id"], plan_id, plan["kes"])},
     }
     if settings.paystack_callback_url:
         body["callback_url"] = settings.paystack_callback_url
@@ -80,17 +110,37 @@ async def handle_success(reference: str) -> str:
     plan_id, uid = resolve_plan(meta.get("plan")), meta.get("user_id")
     plan = PLANS.get(plan_id)
     if not plan or not uid:
-        log.error("payment %s has bad metadata", reference)
+        await alert(f"Payment {reference} has bad metadata. Paid, nothing granted. Check it in Paystack.")
         return "bad_metadata"
-    if d.get("currency") != "KES" or int(d.get("amount", 0)) != plan["kes"] * 100:
-        log.error("payment %s amount mismatch: %s %s", reference, d.get("amount"), d.get("currency"))
+
+    expected = plan["kes"]  # payments started before quotes were saved are checked against today's price
+    if meta.get("quote_sig") is not None or meta.get("amount_kes") is not None:
+        try:
+            quoted = int(meta["amount_kes"])
+            genuine = hmac.compare_digest(str(meta.get("quote_sig", "")),
+                                          _sign_quote(reference, uid, str(meta.get("plan")), quoted))
+        except (KeyError, TypeError, ValueError):
+            genuine = False
+        if not genuine:
+            await alert(f"Payment {reference} has a quote that does not verify. Paid, nothing granted. Check it in Paystack.")
+            return "bad_metadata"
+        expected = quoted  # what the customer was told at checkout, whatever the price is now
+
+    if d.get("currency") != "KES" or int(d.get("amount", 0)) != expected * 100:
+        await alert(f"Payment {reference} for {uid} ({plan_id}): paid {d.get('amount')} {d.get('currency')}, "
+                    f"expected {expected * 100} KES. Nothing granted. Refund or fix it in Paystack.")
         return "amount_mismatch"
 
-    action = await process_successful_payment(reference, uid, plan_id, plan["kes"])
+    action = await process_successful_payment(reference, uid, plan_id, expected)
     if action is None:
         return "duplicate"
     if action == "unapplied":
-        # Paid, but the rules refuse it (two checkouts raced). No benefits were given: refund it in Paystack.
-        log.error("payment %s for %s (%s) could not be applied: refund it", reference, uid, plan_id)
-        return "unapplied"
+        # Paid, but the rules refuse it (two checkouts raced). No benefits were given, so give the money back.
+        # The payment is now recorded, so a webhook retry says "duplicate": a failed refund must reach a human here.
+        if settings.auto_refund_unapplied and await refund(reference, "Duplicate checkout: nothing was granted"):
+            await alert(f"Payment {reference} for {uid} ({plan_id}) could not be applied. Refunded automatically.")
+            return "unapplied_refunded"
+        await alert(f"Payment {reference} for {uid} ({plan_id}) could not be applied and was NOT refunded. "
+                    f"Refund it by hand in Paystack.")
+        return "unapplied_refund_failed"
     return "applied"

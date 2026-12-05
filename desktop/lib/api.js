@@ -125,6 +125,7 @@ async function stream(route, body, onEvent, signal) {
   const reader = r.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
+  let ended = false; // saw done / error / need_image: the answer reached a proper end
   try {
     for (;;) {
       const { value, done } = await reader.read();
@@ -134,10 +135,12 @@ async function stream(route, body, onEvent, signal) {
       while ((i = buf.indexOf('\n\n')) >= 0) {
         const block = buf.slice(0, i); buf = buf.slice(i + 2);
         const line = block.split('\n').find((l) => l.startsWith('data: '));
-        if (line) { try { onEvent(JSON.parse(line.slice(6))); } catch {} }
+        if (line) { try { const ev = JSON.parse(line.slice(6)); if (ev.type === 'done' || ev.type === 'error' || ev.type === 'need_image') ended = true; onEvent(ev); } catch {} }
       }
     }
-  } catch { if (signal && signal.aborted) return; onEvent({ type: 'error', message: 'The connection dropped. Try again.' }); }
+  } catch { if (signal && signal.aborted) return; onEvent({ type: 'error', message: 'The connection dropped. Try again.' }); return; }
+  // The server closed cleanly without finishing (a restart mid-answer, a proxy cut). Without this the card would show "Thinking" forever.
+  if (!ended && !(signal && signal.aborted)) onEvent({ type: 'error', message: 'The answer was interrupted. Try again.' });
 }
 
 module.exports = { init, signIn, signUp, verifyCode, sendCode, setNewPassword, cancelRecovery, signOut, authState, getJson, postJson, patchJson, stream };

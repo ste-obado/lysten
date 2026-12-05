@@ -85,8 +85,9 @@ def test_cache_is_free_and_short_only(fresh):
     assert fresh["n"] == 3  # long text is never cached
 
 
-def test_visual_limit_free_is_3_per_week(fresh):
-    for _ in range(3):
+def test_visual_limit_free_is_5_per_day(fresh):
+    assert TIERS["free"]["visual_day"] == 5 and TIERS["free"]["visual_week"] is None
+    for _ in range(5):
         assert act(action="explain_chart", source="screen_visual", text="", image_b64=JPEG).status_code == 200
     assert fresh["model"] == settings.vision_model
     r = act(action="explain_chart", source="screen_visual", text="", image_b64=JPEG)
@@ -96,15 +97,16 @@ def test_visual_limit_free_is_3_per_week(fresh):
 def test_ocr_counts_text_and_shot_not_visual():
     act(source="screen_ocr")
     rem = events(act(source="screen_ocr"))[-1]["remaining"]
-    assert rem["text_day"]["used"] == 2 and "visual_week" in rem and rem["visual_week"]["used"] == 0
+    assert rem["text_day"]["used"] == 2 and "visual_day" in rem and rem["visual_day"]["used"] == 0 and "visual_week" not in rem
 
 
-def test_max_screenshot_cap_20_and_visual_6():
+def test_max_screenshot_cap_and_visual_cap():
+    shots, visual = TIERS["max"]["shots"], TIERS["max"]["visual_day"]
     db._mem_profiles[UID] = {"tier": "max", "tier_expires_at": db.datetime.now(db.timezone.utc) + db.timedelta(days=1)}
-    for _ in range(6):
+    for _ in range(visual):
         assert act(action="copy_table", source="screen_visual", text="", image_b64=JPEG).status_code == 200
     assert act(action="copy_table", source="screen_visual", text="", image_b64=JPEG).status_code == 429
-    for _ in range(14):  # 14 more screenshots via OCR -> 20 total
+    for _ in range(shots - visual):  # the rest of the screenshot cap goes to OCR reads
         assert act(source="screen_ocr").status_code == 200
     assert act(source="screen_ocr").status_code == 429
 
@@ -317,7 +319,7 @@ def test_output_cap_is_passed_per_action(monkeypatch):
 
 def test_daily_token_budget_blocks_with_tokens_counter():
     kv.d.clear()
-    big = "word " * 1200  # ~2k tokens in, so a free user (60k) runs out well before the 30-action cap
+    big = "word " * 2300  # ~4k tokens in, so a free user (90k) runs out well before the 30-action cap
     codes = [act(text=big).status_code for _ in range(30)]
     assert 429 in codes and codes.index(429) < 29
     r = act(text=big)
@@ -426,7 +428,7 @@ def test_profile_read_and_edit():
 def test_settings_defaults_patch_and_validation():
     d = client.get("/settings").json()
     assert d == {"theme": "system", "language": "English", "text_size": "medium",
-                 "actions_collapsed": True, "hotkey": "", "saved": []}  # nothing saved yet: a client keeps its own choices
+                 "actions_collapsed": False, "hotkey": "", "saved": []}  # nothing saved yet: a client keeps its own choices
     r = client.patch("/settings", json={"theme": "light", "hotkey": "Ctrl+Shift+Space"}).json()
     assert r["theme"] == "light" and r["hotkey"] == "Ctrl+Shift+Space" and r["text_size"] == "medium"
     assert r["saved"] == ["hotkey", "theme"]  # only what the user actually changed
@@ -621,7 +623,7 @@ def test_typed_question_can_include_the_screenshot(monkeypatch):
     assert seen["max"] > 800  # a worked solution is not cut off at the old cap
     # charged as a visual analysis, like the other screenshot actions
     me = client.get("/me").json()["remaining"]
-    assert me["visual_week"]["used"] == 1
+    assert me["visual_day"]["used"] == 1
 
 
 def test_screenshot_chat_without_a_question_and_plain_chat_still_work():
@@ -1108,7 +1110,7 @@ def test_screenshot_question_is_read_by_vision_and_solved_by_the_text_model(monk
     assert solve["model"] == settings.text_model_for("free")  # the reasoning model does the maths
     body = solve["messages"][-1]["content"]
     assert isinstance(body, str) and LP in body and "just give the answer" in body  # same shape a highlighted question has
-    assert client.get("/me").json()["remaining"]["visual_week"]["used"] == 1  # one screenshot analysis, not two
+    assert client.get("/me").json()["remaining"]["visual_day"]["used"] == 1  # one screenshot analysis, not two
 
 
 def test_question_about_the_picture_itself_stays_with_the_vision_model(monkeypatch):
@@ -1141,3 +1143,236 @@ def test_if_the_transcript_is_empty_the_vision_model_answers_directly(monkeypatc
 def test_system_prompt_asks_for_plain_text_maths():
     from app.actions import SYSTEM
     assert "never LaTeX" in SYSTEM and "Answer:" in SYSTEM
+
+
+# ---- money safety: quoted amount, automatic refund, alerts ----
+
+def _capture_paystack(monkeypatch):
+    """Fake Paystack: remembers every POST so tests can look at the initialize body and the refund call."""
+    sent = []
+
+    class R:
+        status_code = 200
+
+        def __init__(self, ok=True):
+            self.ok = ok
+
+        def json(self):
+            return {"status": self.ok, "data": {"authorization_url": "https://pay.example/x"}}
+
+    class C:
+        refund_ok = True
+
+        async def post(self, url, json=None, headers=None):
+            sent.append((url, json))
+            return R(self.refund_ok if url.endswith("/refund") else True)
+
+    c = C()
+    monkeypatch.setattr(payments, "client", lambda: c)
+    return sent, c
+
+
+def test_price_change_after_checkout_does_not_strand_the_payment(monkeypatch):
+    sent, _ = _capture_paystack(monkeypatch)
+    r = checkout("pro_monthly")
+    assert r.status_code == 200
+    url, body = sent[0]
+    assert body["amount"] == 79900 and body["metadata"]["amount_kes"] == 799 and body["metadata"]["quote_sig"]
+
+    monkeypatch.setitem(payments.PLANS["pro_monthly"], "kes", 999)  # price raised while they were paying
+
+    async def verified(ref):
+        return {"status": "success", "currency": "KES", "amount": 79900, "metadata": body["metadata"]}
+
+    monkeypatch.setattr(payments, "verify_transaction", verified)
+    assert post_webhook(body["reference"]).status_code == 200
+    assert client.get("/me").json()["tier"] == "pro"
+
+
+def test_a_tampered_quote_grants_nothing_and_alerts(monkeypatch):
+    sent, _ = _capture_paystack(monkeypatch)
+    alerts = []
+
+    async def fake_alert(msg):
+        alerts.append(msg)
+
+    monkeypatch.setattr(payments, "alert", fake_alert)
+
+    async def forged(ref):  # someone paid 1 KES with metadata claiming the plan costs 1 KES
+        return {"status": "success", "currency": "KES", "amount": 100,
+                "metadata": {"user_id": UID, "plan": "pro_monthly", "amount_kes": 1, "quote_sig": "forged"}}
+
+    monkeypatch.setattr(payments, "verify_transaction", forged)
+    assert post_webhook("forged1").status_code == 200
+    assert client.get("/me").json()["tier"] == "free" and len(alerts) == 1
+
+
+def test_wrong_amount_alerts_instead_of_only_logging(monkeypatch):
+    alerts = []
+
+    async def fake_alert(msg):
+        alerts.append(msg)
+
+    async def cheap(ref):
+        return {"status": "success", "currency": "KES", "amount": 100,
+                "metadata": {"user_id": UID, "plan": "pro_monthly"}}
+
+    monkeypatch.setattr(payments, "alert", fake_alert)
+    monkeypatch.setattr(payments, "verify_transaction", cheap)
+    post_webhook("cheap1")
+    assert client.get("/me").json()["tier"] == "free" and len(alerts) == 1
+
+
+def _raced_payment(monkeypatch):
+    buy("pro_monthly"); buy("max_monthly")                  # the one waiting slot is now taken
+
+    async def verified(ref):
+        return {"status": "success", "currency": "KES", "amount": payments.PLANS["lite_weekly"]["kes"] * 100,
+                "metadata": {"user_id": UID, "plan": "lite_weekly"}}
+
+    monkeypatch.setattr(payments, "verify_transaction", verified)
+
+
+def test_payment_that_cannot_be_applied_is_refunded_automatically(monkeypatch):
+    sent, _ = _capture_paystack(monkeypatch)
+    alerts = []
+
+    async def fake_alert(msg):
+        alerts.append(msg)
+
+    monkeypatch.setattr(payments, "alert", fake_alert)
+    _raced_payment(monkeypatch)
+    before = client.get("/profile").json()
+    assert post_webhook("raced1").status_code == 200
+    assert [(u.split("/")[-1], b["transaction"]) for u, b in sent] == [("refund", "raced1")]
+    assert client.get("/profile").json()["expires_at"] == before["expires_at"]
+    assert len(alerts) == 1 and "Refunded automatically" in alerts[0]
+
+
+def test_failed_refund_alerts_a_human_and_never_breaks_the_webhook(monkeypatch):
+    sent, c = _capture_paystack(monkeypatch)
+    c.refund_ok = False
+    alerts = []
+
+    async def fake_alert(msg):
+        alerts.append(msg)
+
+    monkeypatch.setattr(payments, "alert", fake_alert)
+    _raced_payment(monkeypatch)
+    assert post_webhook("raced2").status_code == 200
+    assert len(alerts) == 1 and "NOT refunded" in alerts[0] and "raced2" in alerts[0]
+    assert post_webhook("raced2").status_code == 200        # Paystack retries: no second refund attempt, no crash
+    assert len([u for u, _ in sent if u.endswith("/refund")]) == 1
+
+
+def test_auto_refund_can_be_switched_off(monkeypatch):
+    sent, _ = _capture_paystack(monkeypatch)
+    alerts = []
+
+    async def fake_alert(msg):
+        alerts.append(msg)
+
+    monkeypatch.setattr(payments, "alert", fake_alert)
+    monkeypatch.setattr(settings, "auto_refund_unapplied", False)
+    _raced_payment(monkeypatch)
+    post_webhook("raced3")
+    assert not sent and "NOT refunded" in alerts[0]
+
+
+# ---- changing a price: retire the plan, add a new one ----
+
+@pytest.fixture
+def repriced(monkeypatch):
+    """Max has been repriced: max_monthly (299) is retired and max_v2 (399) is the one on sale."""
+    from app import limits
+    monkeypatch.setitem(limits.PLANS, "max_v2", {"tier": "max", "kes": 399, "days": 30, "label": "Max, 1 month"})
+    monkeypatch.setattr(limits, "OFFERED", {k: v for k, v in limits.PLANS.items() if k != "max_monthly"})
+    monkeypatch.setattr(limits, "PLAN_OF_TIER", {v["tier"]: k for k, v in limits.OFFERED.items()})
+    for mod in (main, payments):
+        monkeypatch.setattr(mod, "OFFERED", limits.OFFERED, raising=False)
+
+
+def test_only_the_new_plan_is_on_sale(repriced, paystack):
+    ids = [p["id"] for p in client.get("/plans").json()["plans"]]
+    assert "max_v2" in ids and "max_monthly" not in ids
+    assert checkout("max_monthly").status_code == 400
+    assert checkout("max_v2").status_code == 200
+
+
+def test_upgrade_credit_keeps_the_price_the_old_plan_was_bought_at(repriced):
+    buy("max_monthly")                      # bought at 299, before the repricing
+    move_into_the_past(15)                  # 15 days left on it
+    assert buy("pro_monthly") == "upgrade"
+    # 15 days of a 299 plan are worth 5.6 days of Pro (799). Valued at the new Max price (399) it would be 7.5.
+    assert 30 + 5.4 < days_left(client.get("/profile").json()["expires_at"]) < 30 + 5.8
+
+
+def test_a_renewal_moves_onto_the_new_plan_and_can_be_refunded(repriced):
+    buy("max_monthly")
+    move_into_the_past(28)                  # inside the early-renewal window
+    assert buy("max_v2") == "extend"
+    assert client.get("/profile").json()["plan"] == "max_v2"
+    assert days_left(client.get("/profile").json()["expires_at"]) > 31
+    refund_webhook(buy.last_ref)            # the renewal is refunded: its 30 days go back
+    assert days_left(client.get("/profile").json()["expires_at"]) < 3
+
+
+def test_a_payment_started_before_the_repricing_still_lands_at_its_old_price(repriced):
+    assert buy("max_monthly") == "start"    # in flight when the plan was retired: still grants the old plan
+    assert client.get("/profile").json()["plan"] == "max_monthly"
+
+
+def test_plan_tables_agree():
+    """limits.py and the SQL plan list (schema.sql and the newest migration that sets it) describe the same plans."""
+    import re
+    from pathlib import Path
+
+    from app.limits import OFFERED, PLAN_OF_TIER, PLANS, TIER_RANK
+    root = Path(__file__).resolve().parent.parent
+    migrations = sorted(f for f in (root / "migrations").glob("*.sql") if "function public.plan_info" in f.read_text())
+    row = re.compile(r"\('(\w+)', '(\w+)', (\d+), (\d+), (\d+)\)")
+    for f in [root / "schema.sql", *migrations[-1:]]:
+        text = f.read_text(encoding="utf-8")
+        body = text[text.index("function public.plan_info"):text.index("$fn$;", text.index("as $fn$"))]
+        sql = {k: (tier, int(d), int(kes), int(rank)) for k, tier, d, kes, rank in row.findall(body)}
+        assert sql == {k: (p["tier"], p["days"], p["kes"], TIER_RANK[p["tier"]]) for k, p in PLANS.items()}, f.name
+        tier_of = text[text.index("function public.plan_of_tier"):text.index("$fn$;", text.index("as $fn$", text.index("function public.plan_of_tier")))]
+        assert dict(re.findall(r"when '(\w+)' then '(\w+)'", tier_of)) == PLAN_OF_TIER, f.name
+    assert sorted(p["tier"] for p in OFFERED.values()) == sorted(set(p["tier"] for p in PLANS.values()))  # one on sale per tier
+
+
+# ---------- v19: reading a screenshot does not think; tier ladder; Max on the large model ----------
+
+def test_reading_a_screenshot_does_not_think_and_the_setting_is_cleared_after(monkeypatch):
+    seen = []
+
+    async def spy(model, messages, max_tokens=None, usage=None):
+        seen.append((model, llm.vision_reasoning_override.get()))
+        usage.update(prompt_tokens=100, completion_tokens=20, finish_reason="stop")
+        yield LP if len(seen) == 1 else "ok"
+
+    monkeypatch.setattr(main, "stream_chat", spy)
+    events(act(action="chat", source="screen_visual", text="", instruction="just give the answer", image_b64=JPEG))
+    assert len(seen) == 2
+    assert seen[0] == (settings.vision_model, "none")  # stage 1 only copies text: no hidden reasoning tokens
+    assert seen[1][1] is None  # the solving stage (and any later vision answer) is back to the normal setting
+
+
+def test_screenshot_allowances_grow_with_every_plan():
+    order = ["free", "go", "lite", "max", "pro"]
+    visual = [TIERS[t]["visual_day"] for t in order]
+    assert visual == sorted(visual) and visual[0] == 5  # Free gets 5 a day, and no plan gets less than the one below it
+    assert all(TIERS[t]["visual_week"] is None for t in order)  # one kind of cap: per day
+    for t in order:
+        if TIERS[t]["shots"] is not None:
+            assert TIERS[t]["shots"] >= TIERS[t]["visual_day"]  # every analysis also counts as a screenshot, so the cap cannot be smaller
+
+
+def test_max_and_pro_answer_with_the_large_model():
+    assert settings.text_model_for("max") == settings.text_model_for("pro") == "openai/gpt-oss-120b"
+    assert settings.text_model_for("lite") == settings.text_model  # the other plans stay on the small one
+
+
+def test_health_says_where_screenshots_are_read():
+    v = client.get("/health").json()["vision"]
+    assert v["model"] == settings.vision_model and "." in v["host"] and "key" not in str(v).lower()
