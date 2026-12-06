@@ -86,10 +86,10 @@ function Table({ rows }) {
 const THINK_WORDS = ['Thinking', 'Contemplating', 'Working it out', 'Checking the details'];
 const PHASE_LABEL = { reading: 'Reading your screenshot', solving: 'Working it out' };
 // Shown from the moment you ask until the first words arrive. The server says which stage it is in (reading the screenshot, then solving).
-export function Thinking({ phase }) {
+export function Thinking({ phase, wait }) {
   const [i, setI] = useState(0);
   useEffect(() => { const t = setInterval(() => setI((v) => v + 1), 2200); return () => clearInterval(t); }, []);
-  const label = PHASE_LABEL[phase] || THINK_WORDS[i % THINK_WORDS.length];
+  const label = phase === 'queued' ? (wait >= 3 ? `In line, about ${wait}s` : 'In line') : PHASE_LABEL[phase] || THINK_WORDS[i % THINK_WORDS.length];
   return (
     <div className="thinking" role="status" aria-live="polite">
       <span className="orb" aria-hidden="true" />
@@ -285,7 +285,7 @@ function ActionsFold({ s }) {
       </div>
       {actionsOpen && (
         <div id="actions-body" className="actions-body">
-          {(hasText || editing) && (
+          {(hasText || isScreen || editing) && ( // a screenshot has no text of its own now: your actions still apply to it
             <>
               <div className="gtitle">Your actions</div>
               <div className="group">
@@ -361,7 +361,7 @@ function Thread({ s }) {
         return (
           <div key={m.key} className="reply">
             {m.status === 'streaming' && !m.text
-              ? <Thinking phase={m.phase} />
+              ? <Thinking phase={m.phase} wait={m.wait} />
               : <div className={`answer${m.status === 'streaming' ? ' streaming' : ''}`}><MarkdownAnswer text={m.text} /></div>}
             {m.status === 'stopped' && <span className="tag">Stopped</span>}
             {m === lastAi && settled && (

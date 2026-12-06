@@ -4,6 +4,7 @@
   "supabaseUrl": "https://YOUR-PROJECT.supabase.co",
   "supabaseAnonKey": "YOUR-ANON-KEY",
   "requireLogin": true,
+  "captcha": false,
   "devMode": false,
   "hotkeyText": "CommandOrControl+Shift+Space",
   "hotkeyScreen": "CommandOrControl+Shift+S",

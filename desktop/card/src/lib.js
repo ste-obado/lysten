@@ -7,6 +7,7 @@ export const SCREEN = [['copy_table', 'Copy as table'], ['explain_chart', 'Expla
 export const SCREEN_MORE = [['copy_csv', 'Copy as CSV']];
 // What a chip asks when it is pressed on a screenshot: the question goes to the model together with the image.
 export const CHIP_ASK = { explain: 'Explain this', summarize: 'Summarize this', simplify: 'Explain this in simpler words', define: 'Define the key terms in this' };
+export const BUSY_RETRY_MS = 5000; // how long to wait before asking again when the AI was too busy
 export const REPLACE = new Set(['rewrite', 'fix_grammar', 'formal', 'shorten']);
 export const LANGS = ['English', 'Kiswahili', 'French', 'Spanish', 'German', 'Arabic', 'Hindi', 'Chinese'];
 
@@ -78,7 +79,6 @@ export function fileRequest(q = '') {
 
 export const REMAIN_LABEL = {
   text_day: 'text actions left today',
-  shots_day: 'screenshots left today',
   visual_day: 'visual analyses left today',
   visual_week: 'visual analyses left this week',
 };

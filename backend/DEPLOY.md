@@ -33,7 +33,7 @@ scp -r backend root@SERVER_IP:/srv/lysten
 cd /srv/lysten
 cp .env.prod.example .env.prod
 sed -i "s/^REDIS_PASSWORD=.*/REDIS_PASSWORD=$(openssl rand -hex 24)/" .env.prod
-nano .env.prod        # domain, Groq, OpenRouter (VISION_API_KEY), Supabase, Paystack keys
+nano .env.prod        # domain, Groq, (OpenRouter: VISION_API_KEY), Supabase, Paystack keys
 chmod 600 .env.prod
 ```
 
@@ -67,9 +67,9 @@ one screenshot action and press Stop mid-answer. In the logs you should see one 
 - Uptime monitor (UptimeRobot, 5-minute interval) on `https://api.yourdomain.com/keepalive`. It checks the API and also reads Supabase,
   which keeps a free Supabase project from being paused for inactivity (free projects pause after a week of low database activity).
   `/ready` is the same check for Redis only. Upgrading Supabase to a paid plan removes the pausing altogether.
-- Set the hard spend limit in the Groq console AND in the OpenRouter dashboard (credit and per-key limit). Buy only the credit you
-  are ready to lose for now. When OpenRouter runs out of credit the stand-in model (Groq) takes over by itself, and the logs show `CRITICAL ... 402`.
-- `curl https://api.yourdomain.com/health` shows `"vision": {"model": ..., "host": "openrouter.ai", ...}`: check it names the provider you meant.
+- Set the hard spend limit in the Groq console AND in every other provider you use (OpenRouter dashboard: credit and per-key limit; Google: billing budget).
+  When OpenRouter runs out of credit the stand-in model takes over by itself and the logs show `CRITICAL ... 402`.
+- `curl https://api.yourdomain.com/health` shows `"vision": {"model": ..., "host": ..., "fallback": ...}` and `text_host`: check they name the providers you meant.
 - Update: upload the new files, then `docker compose --env-file .env.prod up -d --build`.
 - Watch for `many free accounts from one IP` and `answer cut off` warnings in `docker compose logs api`.
 
@@ -92,13 +92,26 @@ upgrade, and a renewal moves them to the new plan and price.
 - Redis is capped at 256 MB with no eviction on purpose: counters must never be dropped silently.
 
 
-## Switching the screenshot reader (v19)
-1. Create an OpenRouter account, add a little credit, make a key. Put it in `.env.prod` as `VISION_API_KEY`.
-   Keep `VISION_BASE=https://openrouter.ai/api/v1`, `VISION_MODEL=qwen/qwen3.6-35b-a3b` and `VISION_FALLBACK_MODEL=qwen/qwen3.8-27b` from `.env.prod.example`.
-2. Before you deploy, compare readers on your own screenshots (from the backend folder, with both keys exported):
+## Switching the screenshot reader to OpenRouter (v20.1)
+1. Create an OpenRouter account, add a little credit, make a key. In `.env.prod`: `VISION_BASE=https://openrouter.ai/api/v1`, `VISION_API_KEY=<key>`,
+   `VISION_MODEL=qwen/qwen3.6-35b-a3b`, `VISION_FALLBACK_MODEL=qwen/qwen3.8-27b` (the stand-in uses your Groq key).
+2. Before deploying, compare readers on 30-50 of your own screenshots (backend folder, both keys exported):
    `python tools/vision_bench.py shots/ --candidate "or|https://openrouter.ai/api/v1|VISION_API_KEY|qwen/qwen3.6-35b-a3b|none" --candidate "groq|https://api.groq.com/openai/v1|GROQ_API_KEY|qwen/qwen3.8-27b|none"`
    Open `bench_report.md`. If the cheaper reader misreads numbers or handwriting too often, do not switch.
-3. `docker compose --env-file .env.prod up -d --build`, then ask one question about a screenshot. In the logs, the line tagged `read` shows the
-   real token counts. Check that it is about 2-4k tokens in and under about 800 out. Much more out means reasoning is still on: check the model page.
-4. After a week, put your averages into `python tools/cost_check.py` (see its header) and look at the Max row.
-5. Rolling back: empty `VISION_BASE` and `VISION_API_KEY`, set `VISION_MODEL=qwen/qwen3.8-27b`, restart. Everything is on Groq again.
+3. `docker compose --env-file .env.prod up -d --build`, ask one question about a screenshot, then read the log line tagged `read`: about 2-4k tokens in
+   and under about 800 out. Much more out means the model still thinks while reading.
+4. After a week, put your own averages into `python tools/cost_check.py` (see its header) and read the Max and Pro rows.
+5. Roll back: empty `VISION_BASE` and `VISION_API_KEY`, set `VISION_MODEL=qwen/qwen3.8-27b`, restart.
+
+## Turnstile bot check on sign-up and sign-in (v21.2)
+Stops scripts creating free accounts by the hundred. The app asks Cloudflare for a token, sends it to Supabase with the sign-up / sign-in / "send a code" call, and Supabase checks it. This server only hosts the small page (`GET /captcha`) the app opens to get the token.
+
+Do it in this order, or every sign-in fails:
+1. Cloudflare dashboard > Turnstile > Add widget. Hostname: your API domain (the one in `apiUrl`). Mode: Managed. Copy the **site key** and the **secret key**.
+2. Put the site key in `.env` as `TURNSTILE_SITE_KEY`, then restart the API. Open `https://YOUR-API-DOMAIN/captcha` in a browser: it must show "Checking that you are human" and then go quiet.
+3. Set `"captcha": true` in the desktop `config.json`, build, and ship that version of the app. (Before Supabase is switched on, it still works: Supabase ignores the token.)
+4. Supabase > Authentication > Attack Protection > Enable CAPTCHA protection > Cloudflare Turnstile > paste the **secret key** > Save. Do this only once members run the app from step 3.
+5. Test with a new email: sign up, sign in, "Send a new code", "Forgot password". Each one should work, and show a small check window only if Cloudflare wants a click.
+
+Old app versions (no token) are refused by Supabase after step 4. Ask people to update first, or wait until they have.
+To test on your own computer first, leave `TURNSTILE_SITE_KEY` empty with `ENV=dev` (always-pass test key) and use Cloudflare's matching test secret `1x0000000000000000000000000000000AA` in Supabase on a test project.

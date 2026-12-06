@@ -45,6 +45,7 @@ def fresh(monkeypatch):
 
     monkeypatch.setattr(main, "complete", fake_complete)
     settings.paystack_secret = "sk_test_secret"
+    monkeypatch.setattr(settings, "hide_limits", False)  # these tests read the exact counters; tests/test_hide_limits.py covers the hidden mode
     return calls
 
 
@@ -85,30 +86,27 @@ def test_cache_is_free_and_short_only(fresh):
     assert fresh["n"] == 3  # long text is never cached
 
 
-def test_visual_limit_free_is_5_per_day(fresh):
-    assert TIERS["free"]["visual_day"] == 5 and TIERS["free"]["visual_week"] is None
-    for _ in range(5):
+def test_visual_limit_free_is_3_per_day(fresh):
+    for _ in range(3):
         assert act(action="explain_chart", source="screen_visual", text="", image_b64=JPEG).status_code == 200
     assert fresh["model"] == settings.vision_model
     r = act(action="explain_chart", source="screen_visual", text="", image_b64=JPEG)
     assert r.status_code == 429 and r.json()["detail"]["counter"] == "visual"
 
 
-def test_ocr_counts_text_and_shot_not_visual():
+def test_old_ocr_source_counts_as_a_text_action_only():
     act(source="screen_ocr")
     rem = events(act(source="screen_ocr"))[-1]["remaining"]
-    assert rem["text_day"]["used"] == 2 and "visual_day" in rem and rem["visual_day"]["used"] == 0 and "visual_week" not in rem
+    assert rem["text_day"]["used"] == 2 and rem["visual_day"]["used"] == 0
+    assert "shots_day" not in rem  # there is no separate "screen reads" allowance any more
 
 
-def test_max_screenshot_cap_and_visual_cap():
-    shots, visual = TIERS["max"]["shots"], TIERS["max"]["visual_day"]
+def test_max_screen_analyses_are_35_per_day():
     db._mem_profiles[UID] = {"tier": "max", "tier_expires_at": db.datetime.now(db.timezone.utc) + db.timedelta(days=1)}
-    for _ in range(visual):
+    for _ in range(35):
         assert act(action="copy_table", source="screen_visual", text="", image_b64=JPEG).status_code == 200
-    assert act(action="copy_table", source="screen_visual", text="", image_b64=JPEG).status_code == 429
-    for _ in range(shots - visual):  # the rest of the screenshot cap goes to OCR reads
-        assert act(source="screen_ocr").status_code == 200
-    assert act(source="screen_ocr").status_code == 429
+    r = act(action="copy_table", source="screen_visual", text="", image_b64=JPEG)
+    assert r.status_code == 429 and r.json()["detail"]["counter"] == "visual"
 
 
 def test_failure_refunds(monkeypatch):
@@ -218,7 +216,7 @@ def test_dev_routes_stay_off_in_prod_even_if_flag_set(monkeypatch):
 def test_dev_set_tier_and_reset_usage(dev):
     assert client.get("/me").json()["dev"] is True
     r = client.post("/dev/tier", json={"tier": "lite", "days": 2}).json()
-    assert r["tier"] == "lite" and r["remaining"]["text_day"]["limit"] == 80
+    assert r["tier"] == "lite" and r["remaining"]["text_day"]["limit"] == 75
     act()
     assert client.get("/dev/state").json()["remaining"]["text_day"]["used"] == 1
     assert client.post("/dev/reset-usage").json()["remaining"]["text_day"]["used"] == 0
@@ -317,11 +315,12 @@ def test_output_cap_is_passed_per_action(monkeypatch):
     assert small < seen["max"] <= settings.max_output_tokens  # scales with the input, never above the ceiling
 
 
-def test_daily_token_budget_blocks_with_tokens_counter():
+def test_daily_token_budget_blocks_with_tokens_counter(monkeypatch):
     kv.d.clear()
-    big = "word " * 2300  # ~4k tokens in, so a free user (90k) runs out well before the 30-action cap
-    codes = [act(text=big).status_code for _ in range(30)]
-    assert 429 in codes and codes.index(429) < 29
+    monkeypatch.setitem(TIERS["free"], "tokens_day", 20_000)  # a small budget, so it runs out before the 15-action cap
+    big = "word " * 1200  # ~2k tokens in
+    codes = [act(text=big).status_code for _ in range(15)]
+    assert 429 in codes and codes.index(429) < 14
     r = act(text=big)
     assert r.json()["detail"]["counter"] == "tokens"
     me = client.get("/me").json()
@@ -574,7 +573,7 @@ def test_each_plan_uses_its_text_model(monkeypatch):
     for tier in ("free", "go", "lite", "max", "pro"):
         _set_tier(tier)
         act()
-    assert seen == [settings.text_model] * 4 + ["big-model"]  # only Pro gets the larger model by default
+    assert seen == [settings.text_model] * 3 + ["big-model"] * 2  # Max answers with the same larger model as Pro by default
     _set_tier("pro")
     seen.clear()
     act(action="explain_chart", source="screen_visual", text="", image_b64=JPEG)
@@ -1341,7 +1340,40 @@ def test_plan_tables_agree():
     assert sorted(p["tier"] for p in OFFERED.values()) == sorted(set(p["tier"] for p in PLANS.values()))  # one on sale per tier
 
 
-# ---------- v19: reading a screenshot does not think; tier ladder; Max on the large model ----------
+def test_solve_text_model_env_picks_the_model_that_answers_screenshots(monkeypatch):
+    monkeypatch.setattr(settings, "solve_text_model", "other/solver")
+    calls = _two_stage_spy(monkeypatch)
+    events(act(action="chat", source="screen_visual", text="", instruction="just give the answer", image_b64=JPEG))
+    assert calls[0]["model"] == settings.vision_model and calls[1]["model"] == "other/solver"
+    assert "other/solver" in settings.all_text_models  # so it gets the same reasoning setting as the others
+    assert calls[1]["effort"] == settings.solve_reasoning_effort
+    monkeypatch.setattr(settings, "solve_text_model", "")
+    calls2 = _two_stage_spy(monkeypatch)
+    events(act(action="chat", source="screen_visual", text="", instruction="just give the answer again", image_b64=JPEG))
+    assert calls2[1]["model"] == settings.text_model_for("free")  # empty = the plan's normal text model
+
+
+def test_assistant_talks_like_a_person_and_the_owner_can_give_it_a_role(monkeypatch):
+    from app.actions import SYSTEM, system_prompt
+    assert "No greetings" not in SYSTEM and "emoji" in SYSTEM and "contractions" in SYSTEM
+    monkeypatch.setattr(settings, "persona", "You are the support assistant for Acme Ltd.")
+    seen = []
+
+    async def spy(model, messages, max_tokens=None, usage=None):
+        seen.append(messages[0]["content"]); usage.update(prompt_tokens=5, completion_tokens=5, finish_reason="stop")
+        yield "hi there"
+
+    monkeypatch.setattr(main, "stream_chat", spy)
+    events(act(action="chat", source="typed", instruction="hello"))
+    assert seen[0].endswith("You are the support assistant for Acme Ltd.") and seen[0] == system_prompt()
+    seen.clear()
+    _two_stage_spy_calls = _two_stage_spy(monkeypatch)
+    events(act(action="chat", source="screen_visual", text="", instruction="just give the answer", image_b64=JPEG))
+    assert "Acme" not in _two_stage_spy_calls[0]["messages"][0]["content"]  # the reading step gets no persona
+    assert "Acme" in _two_stage_spy_calls[1]["messages"][0]["content"]
+
+
+# ---------- v20.1: reading a screenshot does not think; Max on the large model ----------
 
 def test_reading_a_screenshot_does_not_think_and_the_setting_is_cleared_after(monkeypatch):
     seen = []
@@ -1358,21 +1390,91 @@ def test_reading_a_screenshot_does_not_think_and_the_setting_is_cleared_after(mo
     assert seen[1][1] is None  # the solving stage (and any later vision answer) is back to the normal setting
 
 
-def test_screenshot_allowances_grow_with_every_plan():
-    order = ["free", "go", "lite", "max", "pro"]
-    visual = [TIERS[t]["visual_day"] for t in order]
-    assert visual == sorted(visual) and visual[0] == 5  # Free gets 5 a day, and no plan gets less than the one below it
-    assert all(TIERS[t]["visual_week"] is None for t in order)  # one kind of cap: per day
-    for t in order:
-        if TIERS[t]["shots"] is not None:
-            assert TIERS[t]["shots"] >= TIERS[t]["visual_day"]  # every analysis also counts as a screenshot, so the cap cannot be smaller
-
-
-def test_max_and_pro_answer_with_the_large_model():
+def test_max_and_pro_answer_with_the_large_model_and_the_others_with_the_small_one(monkeypatch):
+    monkeypatch.setattr(settings, "max_text_model", "")
+    monkeypatch.setattr(settings, "pro_text_model", "openai/gpt-oss-120b")
     assert settings.text_model_for("max") == settings.text_model_for("pro") == "openai/gpt-oss-120b"
-    assert settings.text_model_for("lite") == settings.text_model  # the other plans stay on the small one
+    assert settings.text_model_for("lite") == settings.text_model
 
 
-def test_health_says_where_screenshots_are_read():
-    v = client.get("/health").json()["vision"]
-    assert v["model"] == settings.vision_model and "." in v["host"] and "key" not in str(v).lower()
+def test_health_says_which_providers_answer_and_never_shows_a_key():
+    h = client.get("/health").json()
+    assert h["vision"]["model"] == settings.vision_model and "." in h["vision"]["host"] and "." in h["text_host"]
+    assert "key" not in str(h).lower()
+
+
+# ---------- v20.2: HIDE_LIMITS (plans described in words, usage shown as a word) ----------
+
+def test_me_shows_no_numbers_when_limits_are_hidden(monkeypatch):
+    monkeypatch.setattr(settings, "hide_limits", True)
+    me = client.get("/me").json()
+    assert me["limits"] == {} and me["remaining"] == {} and me["tokens"] is None and me["allowance"] == "plenty"
+    assert me["tier"] == "free" and me["tier_name"] == "Free"  # everything else is unchanged
+
+
+def test_answers_carry_a_word_not_counters_when_limits_are_hidden(monkeypatch):
+    monkeypatch.setattr(settings, "hide_limits", True)
+    done = events(act())[-1]
+    assert done["type"] == "done" and done["remaining"] == {} and done["allowance"] == "plenty"
+    rp = client.post("/v1/revision-pack", json={"kind": "flashcards", "items": [{"text": "a", "answer": "b"}]}).json()
+    assert rp["remaining"] == {} and rp["allowance"] == "plenty"
+
+
+def test_allowance_turns_low_then_out_and_the_refusal_names_no_cap(monkeypatch):
+    monkeypatch.setattr(settings, "hide_limits", True)
+    n = TIERS["free"]["text"]
+    for _ in range(n - 1):
+        assert act().status_code == 200
+    assert client.get("/me").json()["allowance"] == "low"  # one action left: a word, never "1 of 15"
+    assert act().status_code == 200
+    assert client.get("/me").json()["allowance"] == "out"
+    r = act()
+    d = r.json()["detail"]
+    assert r.status_code == 429 and d["code"] == "limit" and d["counter"] == "text" and d["period"] == "day" and "limit" not in d
+
+
+def test_the_refusal_still_names_the_cap_when_limits_are_shown(monkeypatch):
+    monkeypatch.setattr(settings, "hide_limits", False)
+    for _ in range(TIERS["free"]["text"]):
+        act()
+    assert act().json()["detail"]["limit"] == TIERS["free"]["text"]
+
+
+def test_plans_are_described_in_words_when_limits_are_hidden(monkeypatch):
+    import re
+    from app.plancopy import usage_multiple
+    monkeypatch.setattr(settings, "hide_limits", True)
+    body = client.get("/plans").json()
+    assert "tiers" not in body and body["free"]["name"] == "Free" and body["free"]["kes"] == 0 and body["fine_print"]
+    assert [p["tier"] for p in body["plans"]] == ["go", "lite", "max", "pro"]
+    for p in body["plans"]:
+        assert p["tagline"] and p["features"] and p["includes"].startswith("Everything in") and p["per"] in ("day", "week", "month")
+        numbers = set(re.findall(r"\d+", " ".join(p["features"])))
+        assert numbers <= {str(usage_multiple(p["tier"]))}  # the only number is the "About Nx Free" multiple, never a cap
+    assert not re.findall(r"\d+", " ".join(body["free"]["features"]))
+    assert body["plans"][0]["includes"] == "Everything in Free, and:" and body["plans"][1]["includes"] == "Everything in Go, and:"
+
+
+def test_the_multiple_is_never_more_generous_than_the_real_allowance():
+    from app.plancopy import usage_multiple
+    order = ["free", "go", "lite", "max", "pro"]
+    mult = [usage_multiple(t) for t in order]
+    assert mult[0] == 1 and mult == sorted(mult)
+    for t in order[1:]:
+        assert usage_multiple(t) <= TIERS[t]["text"] / TIERS["free"]["text"]
+        assert usage_multiple(t) <= TIERS[t]["tokens_day"] / TIERS["free"]["tokens_day"]  # the token budget is the real cap
+
+
+def test_the_larger_model_is_only_promised_where_it_is_really_used(monkeypatch):
+    from app.plancopy import features
+    monkeypatch.setattr(settings, "go_text_model", "")
+    monkeypatch.setattr(settings, "lite_text_model", "")
+    monkeypatch.setattr(settings, "max_text_model", "")
+    monkeypatch.setattr(settings, "pro_text_model", "big-model")
+    has = {t: any("more capable model" in f for f in features(t)) for t in ("go", "lite", "max", "pro")}
+    assert has == {"go": False, "lite": False, "max": True, "pro": True}
+
+
+def test_plans_keep_the_numbers_when_limits_are_shown(monkeypatch):
+    monkeypatch.setattr(settings, "hide_limits", False)
+    assert client.get("/plans").json()["tiers"]["free"]["text"] == TIERS["free"]["text"]

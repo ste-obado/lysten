@@ -56,3 +56,18 @@ Consistency, beta tag and policy links
 - Quick actions now open by themselves after a highlight or a screenshot (card/src/useCard.js). Only an explicit "collapsed" in Settings keeps them shut;
   the fold button in the card is for that card only and no longer saves a lasting choice. Settings checkbox reworded to match. Tests: autoopen.test.jsx.
 - lib/api.js: if the server closes the stream without finishing (restart, proxy cut) the card shows "The answer was interrupted" instead of "Thinking" forever.
+
+
+## v17.1 (for backend v20.2)
+- Plan window shows each plan like a pricing page when the server describes plans in words: name, price per day / week / month, a tagline, "Everything in Free, and:",
+  a tick list, and the fine print. The Free plan is shown first as plain information. Buttons and quotes (Pay / Renew / Upgrade / Switch later) are unchanged.
+- When the server hides the exact numbers, the usage meters are replaced by one line: "Today's allowance: Plenty left / Running low / Used up for today".
+- Works with the old backend too (numbers and meters as before). Only `renderer/app.js` and `renderer/styles.css` changed; the card was not rebuilt.
+  The card footer still shows only the plan name when numbers are hidden; the "used all your ..." message on a refusal is unchanged.
+- Dev panel still shows counters (it only appears when the server's dev tools are on).
+
+Turnstile bot check (with backend v21.2)
+- lib/captcha.js opens `<apiUrl>/captcha` in a small hidden window and reads the result from the window title (no preload, no IPC for that page).
+  The window only appears when Cloudflare needs a click. It refuses any address that is not https (or http on this computer).
+- Sign-up, sign-in and "send a code" (confirm account, reset password) each get a fresh one-time token, sent as `gotrue_meta_security.captcha_token`.
+- Off by default: set `"captcha": true` in config.json (see backend DEPLOY.md for the order of steps).

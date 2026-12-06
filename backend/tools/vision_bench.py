@@ -23,6 +23,7 @@ import re
 import statistics
 import sys
 import time
+import types
 
 import httpx
 
@@ -30,7 +31,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("AUTH_DISABLED", "true")
 
 from app import llm  # noqa: E402
-from app.actions import SYSTEM, TRANSCRIBE_ONLY  # noqa: E402
+from app.actions import transcribe_messages  # noqa: E402
 
 IMAGES = (".png", ".jpg", ".jpeg", ".webp")
 NUM = re.compile(r"\d+(?:[.,]\d+)?")
@@ -48,16 +49,9 @@ def read_one(client: httpx.Client, cand: dict, image_path: str, max_tokens: int)
     mime = mimetypes.guess_type(image_path)[0] or "image/jpeg"
     b64 = base64.b64encode(open(image_path, "rb").read()).decode()
     route = llm._route(cand["base"], os.environ.get(cand["key_env"], ""), True)
-    payload = {
-        "model": cand["model"], "max_tokens": max_tokens, "temperature": 0.3, "stream": False,
-        "messages": [
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": [
-                {"type": "text", "text": TRANSCRIBE_ONLY},
-                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
-            ]},
-        ],
-    }
+    # exactly the messages the server sends for a screenshot read (same system prompt, same instruction)
+    _, messages = transcribe_messages(types.SimpleNamespace(image_b64=b64, mime=mime))
+    payload = {"model": cand["model"], "max_tokens": max_tokens, "temperature": 0.3, "stream": False, "messages": messages}
     payload.update(llm._reasoning_params(route, cand["reasoning"]))
     t0 = time.perf_counter()
     try:

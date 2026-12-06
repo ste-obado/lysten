@@ -1,7 +1,9 @@
+import asyncio
 import hashlib
 import json
 import logging
 import time
+from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
 from typing import Literal
 
@@ -11,22 +13,25 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from . import account, cache, db, guard, http, payments
+from . import account, cache, captcha, db, guard, http, payments
+from .pacer import FREE, PACER, PAID
 from .screenblock import ScreenFilter, clean_transcript
 from .dev import dev_enabled, router as dev_router
 from .actions import ACTIONS, NEED_IMAGE, build_messages, max_tokens_for, solve_messages, transcribe_messages, wants_two_stage
 from .auth import current_user, verified_user
 from .config import settings
 from .db import get_profile, revoke_payment
-from .limits import (OFFERED, PLANS, TIER_NAMES, TIERS, CapacityError, LimitError, consume, refund, remaining,
+from .limits import EAT
+from .limits import (OFFERED, PLANS, TIER_NAMES, TIERS, CapacityError, FreePoolError, LimitError, consume, refund, remaining,
                      reserve_tokens, settle_tokens, tokens_left)
-from .llm import LLMError, reasoning_override, vision_reasoning_override, complete, estimate_tokens, stream_chat
+from .plancopy import public_plans
+from .llm import LLMError, reasoning_override, vision_reasoning_override, complete, estimate_tokens, stream_chat, route_for
 from .store import kv
 
 # Without this, INFO lines (the per-request usage log) are silently dropped.
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("lysten")
-APP_VERSION = "v19"  # shown by /health, so you can tell which build is actually running
+APP_VERSION = "v21.1"  # shown by /health, so you can tell which build is actually running
 SSE = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
 
@@ -40,8 +45,8 @@ async def lifespan(_: FastAPI):
         raise RuntimeError("REDIS_URL is required in production (usage limits must persist)")
     if settings.env == "prod":
         missing = [n for n, v in {
-            "GROQ_API_KEY": settings.groq_api_key,
-            "VISION_API_KEY (or OPENROUTER_API_KEY)": settings.vision_key,
+            "GROQ_API_KEY (or TEXT_API_KEY and VISION_API_KEY)": settings.text_api_key and settings.vision_api_key,
+            "VISION_FALLBACK_API_KEY (or GROQ_API_KEY)": settings.vision_fallback_key if settings.vision_fallback_model else True,
             "SUPABASE_URL": settings.supabase_url,
             "SUPABASE_SERVICE_KEY": settings.supabase_service_key,
             "SUPABASE_ANON_KEY or SUPABASE_JWT_SECRET": settings.supabase_anon_key or settings.supabase_jwt_secret,
@@ -59,6 +64,7 @@ _docs = {} if settings.env != "prod" else {"docs_url": None, "redoc_url": None, 
 app = FastAPI(title="Lysten API", lifespan=lifespan, **_docs)
 app.include_router(dev_router)
 app.include_router(account.router)
+app.include_router(captcha.router)
 
 
 @app.middleware("http")
@@ -138,10 +144,11 @@ def validate(req: ActReq) -> dict:
 
 @app.get("/health")
 async def health():
-    # Which provider reads screenshots, so a wrong .env is visible at a glance. No keys, only host and model names.
-    vision = {"model": settings.vision_model, "host": settings.vision_base.split("//")[-1].split("/")[0],
-              "fallback": settings.vision_fallback_model or None}
-    return {"ok": True, "version": APP_VERSION, "screen_solver": settings.screen_solver, "vision": vision}
+    # Which providers answer, so a wrong .env is visible at a glance. Host and model names only, never keys.
+    host = lambda b: b.split("//")[-1].split("/")[0]  # noqa: E731
+    vision = {"model": settings.vision_model, "host": host(settings.vision_base), "fallback": settings.vision_fallback_model or None}
+    return {"ok": True, "version": APP_VERSION, "screen_solver": settings.screen_solver, "vision": vision,
+            "text_host": host(settings.text_base)}
 
 
 @app.get("/ready")
@@ -169,7 +176,32 @@ async def keepalive():
 
 @app.get("/plans")
 async def plans():
+    if settings.hide_limits:
+        return public_plans()  # words instead of numbers (see plancopy.py)
     return {"plans": [{"id": k, **v, "name": TIER_NAMES[v["tier"]]} for k, v in OFFERED.items()], "tiers": TIERS, "tier_names": TIER_NAMES}
+
+
+def allowance_status(remaining_: dict, tokens: dict | None = None) -> str:
+    """'plenty' | 'low' (10% or less of any allowance left) | 'out'. The only thing a member is told when limits are hidden."""
+    parts = list(remaining_.values()) + ([tokens] if tokens else [])
+    if any(v["left"] <= 0 for v in parts):
+        return "out"
+    return "low" if any(v["limit"] and v["left"] / v["limit"] <= 0.10 for v in parts) else "plenty"
+
+
+async def _done_usage(uid: str, tier: str) -> dict:
+    """The usage part of a finished answer: {"remaining": ...} as before, or {"remaining": {}, "allowance": word} when limits are hidden."""
+    v = await usage_view(uid, tier)
+    return {"remaining": v["remaining"], "allowance": v["allowance"]}
+
+
+async def usage_view(uid: str, tier: str) -> dict:
+    """What the app may see of the member's usage: the numbers (HIDE_LIMITS=false) or just a word."""
+    rem = await remaining(uid, tier)
+    tok = await tokens_left(uid, tier)
+    if settings.hide_limits:
+        return {"limits": {}, "remaining": {}, "tokens": None, "allowance": allowance_status(rem, tok)}
+    return {"limits": TIERS[tier], "remaining": rem, "tokens": tok, "allowance": allowance_status(rem, tok)}
 
 
 def _scheduled_view(p: dict) -> dict | None:
@@ -192,9 +224,7 @@ async def me(user: dict = Depends(current_user)):
         "scheduled": _scheduled_view(p),
         "current_ends_at": p["current_ends_at"].isoformat() if p.get("current_ends_at") else None,  # same as expires_at
         "queued": p.get("queued", []),  # deprecated: the scheduled plan as a list of 0 or 1
-        "limits": TIERS[p["tier"]],
-        "remaining": await remaining(user["id"], p["tier"]),
-        "tokens": await tokens_left(user["id"], p["tier"]),
+        **await usage_view(user["id"], p["tier"]),
     }
 
 
@@ -212,7 +242,7 @@ def ai_error_message(e: Exception) -> str:
 def limit_response(e: LimitError, tier: str) -> JSONResponse:
     return JSONResponse(
         status_code=429,
-        content={"detail": {"code": "limit", "counter": e.counter, "limit": e.limit,
+        content={"detail": {"code": "limit", "counter": e.counter, **({} if settings.hide_limits else {"limit": e.limit}),
                             "period": e.period, "tier": tier}},
     )
 
@@ -222,6 +252,44 @@ def capacity_response() -> JSONResponse:
         status_code=503, headers={"Retry-After": "600"},
         content={"detail": {"code": "capacity", "message": "Lysten is very busy today. Try again later."}},
     )
+
+
+def free_pool_response() -> JSONResponse:
+    now = datetime.now(EAT)
+    secs = int((now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1) - now).total_seconds())
+    return JSONResponse(
+        status_code=429, headers={"Retry-After": str(secs)},
+        content={"detail": {"code": "free_pool", "message": "The free plan is full for today. It opens again at midnight, or upgrade to keep going now."}},
+    )
+
+
+def pool_or_capacity(e: Exception) -> JSONResponse:
+    return free_pool_response() if isinstance(e, FreePoolError) else capacity_response()
+
+
+async def wait_turn(model: str, tokens: int, tk):
+    """Wait in line for this model (see pacer.py). Yields 'queued' events for the app, then 'thinking' once it is your turn.
+    After PACE_MAX_WAIT seconds the user is told it is busy instead of waiting for ever."""
+    label = route_for(model).label
+    limits = settings.pace_limits
+    lim = limits.get(f"{label}|{model}") or limits.get(model) or limits.get(label)  # a model's own entry wins over its provider's
+    if not lim:
+        return
+    key, rpm, tpm = f"{label}|{model}", int(lim.get("rpm") or 0), int(lim.get("tpm") or 0)
+    announced, last = False, -10.0
+    try:
+        while (w := PACER.try_acquire(key, tokens, tk, rpm, tpm)) is not None:
+            waited = PACER.clock() - tk.started
+            if waited >= settings.pace_max_wait:
+                raise LLMError("Waited too long in line for the AI", "rate", 429, w)
+            if w >= 0.6 and (not announced or waited - last >= 2.0):
+                announced, last = True, waited
+                yield {"type": "queued", "wait": max(1, round(w)), "position": PACER.position(tk)}
+            await asyncio.sleep(min(w, 1.0))
+        if announced:
+            yield {"type": "phase", "phase": "thinking"}
+    finally:
+        PACER.release(tk)
 
 
 def log_usage(uid: str, tier: str, req: ActReq, model: str, status: str, tin: int, tout: int,
@@ -252,7 +320,7 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
         if hit:
             async def cached():
                 yield sse({"type": "delta", "t": hit})
-                done = {"type": "done", "cached": True, "tier": tier, "remaining": await remaining(uid, tier)}
+                done = {"type": "done", "cached": True, "tier": tier, **await _done_usage(uid, tier)}
                 if dev_enabled():
                     done["debug"] = {"cached": True}
                 yield sse(done)
@@ -268,10 +336,10 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
     try:
         taken = await consume(uid, tier, req.source)
         res = await reserve_tokens(uid, tier, tin + max_out)
-    except (LimitError, CapacityError) as e:
+    except (LimitError, CapacityError, FreePoolError) as e:
         await refund(taken)
         await guard.release_stream(uid)
-        return limit_response(e, tier) if isinstance(e, LimitError) else capacity_response()
+        return limit_response(e, tier) if isinstance(e, LimitError) else pool_or_capacity(e)
     except BaseException:
         await refund(taken)
         await guard.release_stream(uid)
@@ -285,6 +353,7 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
         # A typed request about a screenshot begins with a hidden transcript of what the model saw (see screenblock.py).
         sf = ScreenFilter() if (req.action == "chat" and req.image_b64) else None
         use_model, use_messages, extra_tok = model, messages, 0
+        prio, tickets = (FREE if tier == "free" else PAID), []
         try:
             if wants_two_stage(req):
                 # Stage 1: the vision model only READS the screenshot. Stage 2: the reasoning text model answers from that text,
@@ -295,6 +364,9 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
                     tusage: dict = {}
                     raw: list[str] = []
                     vision_reasoning_override.set(settings.vision_read_reasoning)  # copying text needs no thinking: saves the hidden tokens
+                    tk1 = PACER.ticket(prio); tickets.append(tk1)
+                    async for ev in wait_turn(tmodel, estimate_tokens(tmsgs) + settings.max_transcript_tokens // 2, tk1):
+                        yield sse(ev)
                     try:
                         async for chunk in stream_chat(tmodel, tmsgs, settings.max_transcript_tokens, tusage):
                             raw.append(chunk)
@@ -303,6 +375,7 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
                     transcript = clean_transcript("".join(raw))
                     tp, tc = tusage.get("prompt_tokens") or 0, tusage.get("completion_tokens") or 0
                     extra_tok = tp + tc
+                    PACER.settle(tk1, tp + tc)
                     log_usage(uid, tier, req, tmodel, "read", tp, tc, round((time.perf_counter() - t0) * 1000), tusage.get("finish_reason"))
                     if len(transcript) >= 8:
                         use_model, use_messages = solve_messages(req, tier, transcript)
@@ -310,10 +383,17 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
                         reasoning_override.set(settings.solve_reasoning_effort)  # a calculation deserves more thinking than a quick explanation
                         yield sse({"type": "screen_text", "text": transcript})
                         yield sse({"type": "phase", "phase": "solving"})
+                except LLMError as e:
+                    if e.kind == "rate":
+                        raise  # busy: say so (the app retries), do not queue a second time for the vision model's direct answer
+                    log.exception("reading the screenshot failed; the vision model will answer directly")
                 except Exception:
                     log.exception("reading the screenshot failed; the vision model will answer directly")
             if req.source == "screen_ocr" and dev_enabled():
                 logging.getLogger("lysten").info("DEBUG_OCR %r", req.text)  # dev only: it is the user's screen content
+            tk2 = PACER.ticket(prio); tickets.append(tk2)
+            async for ev in wait_turn(use_model, tin + max_out // 2, tk2):
+                yield sse(ev)
             for attempt in (1, 2):  # the provider sometimes returns nothing: one quiet retry before the user sees an error
                 held, hold = "", req.source == "screen_ocr"  # an OCR answer may be just NEED_IMAGE: hold the first few characters back
                 if attempt == 2:
@@ -344,6 +424,7 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
                     yield sse({"type": "delta", "t": held})
                 if "".join(parts).strip():
                     break
+            PACER.settle(tk2, (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0))
             if sf:
                 tail = sf.finish()
                 if tail:
@@ -359,7 +440,7 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
             status = "ok"
             if ckey:
                 await cache.put(ckey, answer)
-            done = {"type": "done", "cached": False, "tier": tier, "remaining": await remaining(uid, tier)}
+            done = {"type": "done", "cached": False, "tier": tier, **await _done_usage(uid, tier)}
             if dev_enabled():
                 done["debug"] = {"model": use_model, "source": req.source, "first_token_ms": round((first or 0) * 1000),
                                  "total_ms": round((time.perf_counter() - t0) * 1000), "chars": len(answer)}
@@ -369,8 +450,10 @@ async def act(req: ActReq, request: Request, user: dict = Depends(verified_user)
         except Exception as e:
             log.exception("llm failure")
             status = "error"
-            yield sse({"type": "error", "message": ai_error_message(e)})
+            yield sse({"type": "error", "message": ai_error_message(e), "kind": getattr(e, "kind", "other")})
         finally:
+            for tk in tickets:
+                PACER.release(tk)
             # Runs on success, failure and Stop. Shielded so a cancelled request still settles its books.
             with anyio.CancelScope(shield=True):
                 answer = "".join(parts)
@@ -426,11 +509,13 @@ async def revision_pack(req: RevisionReq, request: Request, user: dict = Depends
     try:
         taken = await consume(uid, tier, "selection")
         res = await reserve_tokens(uid, tier, estimate_tokens(messages) + REVISION_MAX_OUT)
-    except (LimitError, CapacityError) as e:
+    except (LimitError, CapacityError, FreePoolError) as e:
         await refund(taken)
-        return limit_response(e, tier) if isinstance(e, LimitError) else capacity_response()
+        return limit_response(e, tier) if isinstance(e, LimitError) else pool_or_capacity(e)
     usage: dict = {}
     try:
+        async for _ in wait_turn(settings.text_model_for(tier), estimate_tokens(messages) + REVISION_MAX_OUT // 2, PACER.ticket(FREE if tier == "free" else PAID)):
+            pass  # a short wait in line, nothing to show
         raw = await complete(settings.text_model_for(tier), messages, REVISION_MAX_OUT, usage)
         start, end = raw.find("["), raw.rfind("]")
         cards = json.loads(raw[start:end + 1])
@@ -444,7 +529,7 @@ async def revision_pack(req: RevisionReq, request: Request, user: dict = Depends
     used = (usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)) or (
         estimate_tokens(messages) + int(len(raw) / 3 * 1.5))
     await settle_tokens(res, used)
-    return {"kind": req.kind, "cards": cards[:8], "remaining": await remaining(uid, tier)}
+    return {"kind": req.kind, "cards": cards[:8], **await _done_usage(uid, tier)}
 
 
 class CheckoutReq(BaseModel):

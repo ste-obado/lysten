@@ -8,6 +8,7 @@ const doc = require('./lib/doc');
 const os = require('os');
 const api = require('./lib/api');
 const { legalUrl } = require('./lib/legal');
+const captcha = require('./lib/captcha');
 
 if (!app.requestSingleInstanceLock()) app.quit();
 
@@ -15,7 +16,8 @@ const DEFAULTS = {
   apiUrl: 'http://127.0.0.1:8000', supabaseUrl: '', supabaseAnonKey: '', requireLogin: true,
   hotkeyText: 'CommandOrControl+Shift+Space', hotkeyScreen: 'CommandOrControl+Shift+S',
   ocrLangs: 'eng', copyDelayMs: 160, devMode: false,
-  siteUrl: '', // your website, e.g. https://lysten.example.com : where the Privacy Policy and Terms links in the app open
+  captcha: false, // true = ask Cloudflare Turnstile (via <apiUrl>/captcha) before sign-up, sign-in and "send a code". Turn on only once Supabase Attack Protection is set up (see DEPLOY.md)
+  siteUrl: 'https://lysten-6ul.pages.dev', // your website, e.g. https://lysten.example.com : where the Privacy Policy and Terms links in the app open
 };
 let cfg = DEFAULTS;
 try { cfg = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8')) }; } catch {}
@@ -337,8 +339,10 @@ async function pullSettings() {
 ipcMain.handle('settings:pull', async () => { await pullSettings(); return store.settingsGet(); });
 
 ipcMain.handle('auth:state', () => api.authState());
-ipcMain.handle('auth:signin', async (_e, { email, password }) => { try { const r = { ok: true, ...(await api.signIn(email, password)) }; refreshProfile(); pullSettings(); return r; } catch (e) { return { ok: false, error: e.message, unconfirmed: !!e.unconfirmed }; } });
-ipcMain.handle('auth:signup', async (_e, { email, password }) => { try { return { ok: true, ...(await api.signUp(email, password)) }; } catch (e) { return { ok: false, error: e.message }; } });
+// One fresh token per request (a token works once). undefined = the check is off in config.json.
+const captchaToken = (e) => (cfg.captcha ? captcha.getToken(cfg.apiUrl, BrowserWindow.fromWebContents(e.sender)) : Promise.resolve(undefined));
+ipcMain.handle('auth:signin', async (e, { email, password }) => { try { const r = { ok: true, ...(await api.signIn(email, password, await captchaToken(e))) }; refreshProfile(); pullSettings(); return r; } catch (e) { return { ok: false, error: e.message, unconfirmed: !!e.unconfirmed }; } });
+ipcMain.handle('auth:signup', async (e, { email, password }) => { try { return { ok: true, ...(await api.signUp(email, password, await captchaToken(e))) }; } catch (e) { return { ok: false, error: e.message }; } });
 const CODE_TYPES = ['signup', 'recovery'];
 ipcMain.handle('auth:verify', async (_e, { email, code, type }) => {
   if (!CODE_TYPES.includes(type)) return { ok: false, error: 'Unknown request.' };
@@ -348,9 +352,9 @@ ipcMain.handle('auth:verify', async (_e, { email, code, type }) => {
     return r;
   } catch (e) { return { ok: false, error: e.message }; }
 });
-ipcMain.handle('auth:sendcode', async (_e, { email, type }) => {
+ipcMain.handle('auth:sendcode', async (e, { email, type }) => {
   if (!CODE_TYPES.includes(type)) return { ok: false, error: 'Unknown request.' };
-  try { await api.sendCode(email, type); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; }
+  try { await api.sendCode(email, type, await captchaToken(e)); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; }
 });
 ipcMain.handle('auth:newpassword', async (_e, { password }) => {
   try { const r = { ok: true, ...(await api.setNewPassword(password)) }; refreshProfile(); pullSettings(); return r; }

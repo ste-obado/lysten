@@ -3,11 +3,13 @@ const store = require('./store');
 let cfg = {};
 const init = (c) => { cfg = c; };
 
-async function authCall(route, body) {
+// captchaToken: a one-time Cloudflare Turnstile token (lib/captcha.js). Supabase reads it from gotrue_meta_security and ignores it
+// when Attack Protection is off, so the app can ship with this before the check is switched on.
+async function authCall(route, body, captchaToken) {
   const r = await fetch(`${cfg.supabaseUrl}/auth/v1/${route}`, {
     method: 'POST',
     headers: { apikey: cfg.supabaseAnonKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify(captchaToken ? { ...body, gotrue_meta_security: { captcha_token: captchaToken } } : body),
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.msg || j.error_description || j.message || 'Could not sign in.');
@@ -22,15 +24,15 @@ function keep(j) {
   store.saveSession(s);
   return s;
 }
-async function signIn(email, password) {
-  try { const s = keep(await authCall('token?grant_type=password', { email, password })); return { email: s.email }; }
+async function signIn(email, password, captchaToken) {
+  try { const s = keep(await authCall('token?grant_type=password', { email, password }, captchaToken)); return { email: s.email }; }
   catch (e) {
     if (/not confirmed/i.test(e.message)) { const err = new Error('Confirm your email to continue.'); err.unconfirmed = true; throw err; }
     throw e;
   }
 }
-async function signUp(email, password) {
-  const j = await authCall('signup', { email, password });
+async function signUp(email, password, captchaToken) {
+  const j = await authCall('signup', { email, password }, captchaToken);
   if (j.access_token) { keep(j); return { email, loggedIn: true }; }
   // Supabase answers "success" for an address that already has an account, but sends no email.
   if (j.user && Array.isArray(j.user.identities) && j.user.identities.length === 0) {
@@ -51,7 +53,7 @@ async function verifyCode(email, code, type) {
   if (type === 'recovery') { recoverySession = j; return { email, recovery: true }; }
   return { email: keep(j).email };
 }
-const sendCode = (email, type) => (type === 'recovery' ? authCall('recover', { email }) : authCall('resend', { type, email }));
+const sendCode = (email, type, captchaToken) => (type === 'recovery' ? authCall('recover', { email }, captchaToken) : authCall('resend', { type, email }, captchaToken));
 async function setNewPassword(password) {
   if (!recoverySession) throw new Error('That reset expired. Start again with "Forgot password?".');
   const r = await fetch(`${cfg.supabaseUrl}/auth/v1/user`, {
@@ -119,7 +121,7 @@ async function stream(route, body, onEvent, signal) {
   if (!r.ok) {
     const j = await r.json().catch(() => ({}));
     if (r.status === 429 && isLimit(j)) { onEvent({ type: 'limit', ...j.detail }); return; }
-    onEvent({ type: 'error', message: messageOf(j, r.status) });
+    onEvent({ type: 'error', message: messageOf(j, r.status), kind: j && j.detail && j.detail.code });
     return;
   }
   const reader = r.body.getReader();

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CHAT_CAP, CHIP_ASK, IDLE_MS, LABEL, REPLACE, SIZES, TEXT_MAX, fileRequest, oneLine, ocrIsWeak, planChat, toPlain, VISUAL_WORDS } from './lib.js';
+import { BUSY_RETRY_MS, CHAT_CAP, CHIP_ASK, IDLE_MS, LABEL, REPLACE, SIZES, TEXT_MAX, fileRequest, oneLine, ocrIsWeak, planChat, toPlain, VISUAL_WORDS } from './lib.js';
 import { addSelection, kindOf, labelOf, resolve, selTag, selectionPayload } from './context.js';
 
 const L = window.lysten;
@@ -228,6 +228,8 @@ export function useCard() {
   }, []);
 
   // The text model answered NEED_IMAGE (garbled, cut off, options or table missing): ask the same question again with the screenshot, once.
+  const retryBusy = useRef(null);
+  retryBusy.current = (last) => run(last.action, { ...(last.opts || {}), retried: true, note: 'Trying again…' });
   const rerunWithImage = useRef(null);
   rerunWithImage.current = (instruction) => run('chat', { instruction, forceImage: true,
     note: 'The text read from your screen was incomplete, so Lysten used the screenshot itself.' });
@@ -243,6 +245,8 @@ export function useCard() {
       cur.text += ev.t; patch(cur.id, (m) => ({ ...m, text: cur.text }));
     } else if (ev.type === 'phase') {
       patch(cur.id, (m) => ({ ...m, phase: ev.phase }));
+    } else if (ev.type === 'queued') {
+      patch(cur.id, (m) => ({ ...m, phase: 'queued', wait: ev.wait })); // the AI is busy: you are in line
     } else if (ev.type === 'screen_text') {
       // What the vision model read in the screenshot. It replaces the OCR text from now on, so later questions need no new image.
       const ch = chat.current; const sel = cur.visualSel && ch.selections.find((x) => x.id === cur.visualSel);
@@ -280,6 +284,14 @@ export function useCard() {
     } else if (ev.type === 'auth') {
       dropTurn(cur.id); runRef.current = null; setBusyBoth(false); checkAuth();
     } else if (ev.type === 'error') {
+      // The AI was too busy even after a wait in line: ask again once, a few seconds later, instead of making the user do it.
+      const last = lastRun.current;
+      if ((ev.kind === 'rate' || ev.kind === 'busy') && !cur.text && last && !(last.opts && last.opts.retried)) {
+        dropTurn(cur.id); runRef.current = null; setBusyBoth(false);
+        setNotice({ kind: 'info', text: 'In line, retrying…' });
+        setTimeout(() => { if (!busyRef.current && lastRun.current === last) retryBusy.current(last); }, BUSY_RETRY_MS); // not if you started something else meanwhile
+        return;
+      }
       runRef.current = null; setBusyBoth(false);
       if (cur.text) patch(cur.id, (m) => ({ ...m, status: 'error' })); else dropTurn(cur.id);
       setNotice({ kind: 'error', text: ev.message });

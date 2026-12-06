@@ -16,7 +16,7 @@ const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
 const flash = (btn, text) => { const o = btn.textContent; btn.textContent = text; setTimeout(() => { btn.textContent = o; }, 1100); };
 const say = (id, text, error) => { const m = $(id); m.className = error ? 'msg error' : 'msg'; m.textContent = text || ''; };
 
-const REMAIN_LABEL = { text_day: 'Text actions today', shots_day: 'Screenshots today', visual_day: 'Visual analyses today', visual_week: 'Visual analyses this week' };
+const REMAIN_LABEL = { text_day: 'Text actions today', visual_day: 'Visual analyses today', visual_week: 'Visual analyses this week' };
 const LANGS = ['English', 'Kiswahili', 'French', 'Spanish', 'German', 'Arabic', 'Hindi', 'Chinese'];
 const TABS = ['history', 'mine', 'plan', 'profile', 'dev'];
 let customs = [];
@@ -166,11 +166,22 @@ async function renderPlan() {
     }
     usage.append(row);
   });
+  // When the server hides the exact numbers it only says how today's allowance is doing.
+  if (data && data.allowance && !Object.keys(data.remaining || {}).length) {
+    const words = { plenty: 'Plenty left', low: 'Running low', out: 'Used up for today' };
+    usage.append(el('div', {}, el('div', { class: 'meter-top' }, el('span', {}, "Today's allowance"), el('span', { class: data.allowance === 'plenty' ? '' : 'warn' }, words[data.allowance] || ''))));
+  }
   renderPayments();
   const r = await L.plans(); const list = $('planList'); clear(list);
   if (!r.ok) { list.append(el('p', { class: 'empty' }, r.error || 'Plans are unavailable right now.')); return; }
   // Ask the server what each plan would do for THIS account, so the button says the truth before any money moves.
   const quotes = await Promise.all(r.data.plans.map((p) => L.quote(p.id)));
+  if (r.data.free) {
+    const f = r.data.free;
+    list.append(el('div', { class: 'plan' }, el('div', { class: 'plan-body' },
+      el('strong', {}, f.name || 'Free'), el('div', { class: 'meta' }, 'KSh 0'), el('div', { class: 'tagline' }, f.tagline || ''),
+      f.features && f.features.length ? el('ul', { class: 'feat' }, ...f.features.map((x) => el('li', {}, x))) : '')));
+  }
   r.data.plans.forEach((p, i) => {
     const q = quotes[i];
     let label = 'Pay'; let note = ''; let blocked = false;
@@ -183,10 +194,18 @@ async function renderPlan() {
     } else if (!q.auth && !q.offline) { blocked = true; note = q.error || 'Not available right now.'; }
     const btn = el('button', { class: 'primary', onclick: () => buy(p.id) }, label);
     if (blocked) btn.disabled = true;
+    // A server that hides its limits describes each plan in words (tagline, "Everything in Free, and:", a feature list).
+    const price = p.per ? `KSh ${p.kes} / ${p.per}` : `KSh ${p.kes}`;
     list.append(el('div', { class: 'plan' },
-      el('div', {}, el('strong', {}, p.label), el('div', { class: 'meta' }, `KSh ${p.kes}`), note ? el('div', { class: `meta${blocked ? ' warn' : ''}` }, note) : ''),
+      el('div', { class: 'plan-body' },
+        el('strong', {}, p.tagline ? p.name || p.label : p.label), el('div', { class: 'meta' }, price),
+        p.tagline ? el('div', { class: 'tagline' }, p.tagline) : '',
+        p.includes ? el('div', { class: 'meta' }, p.includes) : '',
+        p.features && p.features.length ? el('ul', { class: 'feat' }, ...p.features.map((f) => el('li', {}, f))) : '',
+        note ? el('div', { class: `meta${blocked ? ' warn' : ''}` }, note) : ''),
       btn));
   });
+  if (r.data.fine_print) list.append(el('p', { class: 'hint fine' }, r.data.fine_print));
 }
 // What changes when a payment lands: a renewal or upgrade moves the end date, a scheduled plan only shows up as "next".
 const planSig = (m) => (m ? [m.plan, m.expires_at, m.scheduled && m.scheduled.plan].join('|') : '');

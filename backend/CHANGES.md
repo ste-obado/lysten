@@ -1,3 +1,23 @@
+# v21.2: Turnstile page
+
+| What | Where |
+|---|---|
+| `GET /captcha`: the page the desktop app opens to get a Cloudflare Turnstile token (nonce CSP, no framing, `no-store`); 503 in prod without a site key, test key in dev | `app/captcha.py`, `TURNSTILE_SITE_KEY` |
+| The secret key lives in Supabase, not here: this server never checks tokens itself | DEPLOY.md, "Turnstile bot check" |
+
+# v21: waiting line, shared free pool, retry
+
+| What | Where |
+|---|---|
+| Waiting line per model: requests per minute and tokens per minute, paid plans first, `queued` events to the app, "busy" after `PACE_MAX_WAIT` | `app/pacer.py`, `main.wait_turn`, `PACE_LIMITS` |
+| One daily token pool shared by all Free-plan users (429 `free_pool`, Retry-After = seconds to midnight EAT); paid plans never touched | `limits.reserve_tokens`, `FREE_POOL_DAILY_TOKENS` (0 = 40% of `GLOBAL_DAILY_TOKEN_CEILING`) |
+| Error events now carry `kind` (`rate`, `network`, ...) so the app can decide to retry | `main.gen` |
+
+## Desktop must handle
+- SSE `{"type":"queued","wait":s,"position":n}`: show "In line, about N s". `{"type":"phase","phase":"thinking"}` follows when it is the request's turn.
+- SSE `{"type":"error","kind":"rate"}` and HTTP 429 `rate`/`busy` (now with `kind`): retry once after ~5 s.
+- HTTP 429 `{"detail":{"code":"free_pool","message":...}}`: show the message; do not retry.
+
 # Backend upgrade: cost protection (round 1)
 
 | Protection | Where |
@@ -182,68 +202,53 @@ The system prompt now says: never guess an answer to a question you were not sho
 - `actions_collapsed` now defaults to False (actions open). APP_VERSION corrected (it still said v14).
 
 
-## v19: cheaper screenshot reading, 5 analyses a day on Free, Max on the large model
+## v20.1 (v20 plus the v19 changes)
+Your v20 already had the provider settings (`TEXT_BASE`, `VISION_BASE`, personas, `SOLVE_TEXT_MODEL`, no shots counter). Kept as they are, including **all your limits**.
+Added from v19, rebuilt on top of v20's code:
+- **Key safety fix.** In v20 a missing `VISION_API_KEY` or `TEXT_API_KEY` silently fell back to the Groq key, so with `VISION_BASE=openrouter...` or
+  `TEXT_BASE=google...` the Groq key would have been sent to that other company. The Groq key now only ever goes to Groq. A missing key is an error.
+- **No hidden thinking while reading a screenshot** (`VISION_READ_REASONING=none`; direct answers about a picture use `VISION_REASONING=low`). Hidden reasoning
+  tokens are billed as output. Each provider gets the setting in its own dialect (OpenRouter `reasoning`, Groq `reasoning_effort`); if a provider rejects it, the
+  request is repeated once without it.
+- **Stand-in vision model** (`VISION_FALLBACK_MODEL`, with `VISION_FALLBACK_BASE` / `VISION_FALLBACK_API_KEY`, default Groq): takes over when the vision
+  provider is rate limited, down, out of credit (402), refuses the key (401/403) or does not know the model (404), only before any text reached the app.
+- **OpenRouter privacy**: `OPENROUTER_DATA_COLLECTION=deny` by default, plus `OPENROUTER_ZDR`, `OPENROUTER_PROVIDERS`. `OPENROUTER_API_KEY` works as a name for the vision key.
+- **Max answers with the same larger model as Pro** unless `MAX_TEXT_MODEL` says otherwise (it used to use the small one).
+- 402 (out of credit) now shows the user "the AI service is not available, we have been told" and logs critical. `/health` shows the vision and text hosts and the stand-in.
+- `tools/cost_check.py` (worst-case cost per plan, respecting the token budget), `tools/vision_bench.py` (compare readers on your screenshots), new tests
+  (`tests/test_vision_route.py`, `tests/test_tools.py`, three in `test_backend.py`). 139 tests pass.
 
-### What changed
-- **The screenshot reader can live on OpenRouter.** Text answers still go to Groq. New settings `VISION_BASE`, `VISION_API_KEY`,
-  `VISION_MODEL` point the vision model at another OpenAI-compatible provider. Leave them empty and nothing changes: the vision
-  model stays on Groq. The Groq key is never sent to another provider (a missing `VISION_API_KEY` is an error, not a fallback to the Groq key).
-- **Automatic stand-in.** `VISION_FALLBACK_MODEL` (default in `.env.prod.example`: the Groq Qwen you use today) takes over when the vision
-  provider is rate limited, down, out of credit (402), refuses the key (401/403) or does not know the model (404). Only before any text
-  reached the app, so a user never sees an answer twice. Text models are unchanged (the sibling-model retry on 429 still applies).
-- **No hidden thinking while reading.** The first stage only copies text out of the screenshot, so it now sends reasoning "none"
-  (`VISION_READ_REASONING`). On Groq's Qwen this was probably the biggest cost: hidden reasoning tokens are billed as output at $4 per 1M.
-  Direct answers about a picture (a chart) use `VISION_REASONING=low`. If a provider rejects the setting, the request is repeated once without it.
-- **Privacy on OpenRouter.** Requests ask only for providers that do not store or train on prompts (`OPENROUTER_DATA_COLLECTION=deny`).
-  `OPENROUTER_ZDR` and `OPENROUTER_PROVIDERS` give stricter control. Do not use Google's free quota for screenshots: Google may use free-tier
-  content to improve its products, and its terms bar apps likely to be used by under-18s on the unpaid tier.
-- **New limits.** Free now gets 5 screen analyses a day (it was 3 a week). One kind of cap everywhere (per day), growing with every plan:
+### Something to know about your v20 limits
+`python tools/cost_check.py` says the daily token budget stops members long before the visual counts do. With 3-4k-token reads and 2-3k-token answers
+(about 8k tokens per analysis, my estimate), the budget allows roughly: Go 6, Lite 8, Max 15, Pro 15 analyses a day when the member also uses all their text
+actions (about 12 / 18 / 30 / 42 with lighter answers). The shown caps 15 / 35 / 60 / 90 will therefore mostly be met by the "tokens" counter first.
+Either raise `tokens_day` knowingly or lower the shown caps so the numbers you advertise are the numbers people can use.
 
-| Plan | Text/day | Screenshots/day | Screen analyses/day | Token budget/day | Text model |
-|---|---|---|---|---|---|
-| Free | 30 | no cap | **5** (was 3/week) | 90k (was 60k) | gpt-oss-20b |
-| Go | 60 | 14 (was 8) | **6** (was 3) | 150k (was 120k) | gpt-oss-20b |
-| Lite | 80 | 18 (was 12) | **7** (was 4) | 200k (was 180k) | gpt-oss-20b |
-| Max | 120 | 26 (was 20) | **8** (was 6) | 300k | **gpt-oss-120b** (was 20b) |
-| Pro | 200 | no cap | 20 | 500k | gpt-oss-120b |
+Worst case (a member uses everything, every day, with long answers / lighter answers), at about KSh 130 per dollar:
 
-  Free's token budget went up because 5 analyses use roughly 40-50k tokens. The screenshot cap is never below the analysis cap, because every analysis also counts as a screenshot.
-- `GLOBAL_DAILY_TOKEN_CEILING` is 6M in `.env.prod.example` (it was 2M, which stops the whole service after about 220 analyses a day).
-- Out-of-credit (402) is now reported to the user as "the AI service is not available, we have been told" instead of a generic error, and is logged critical.
-- `/health` shows which host and model read screenshots, so a wrong `.env` is visible at once.
-- Fixed a misleading comment: screenshots are reserved at 4500 tokens (the code was right, the comment said 1500). The reservation is replaced by the real count afterwards.
-
-### Cost: please read before you deploy
-`python tools/cost_check.py` prints the worst case (a member uses EVERY limit EVERY day) from `app/limits.py`. Prices and token counts are my
-estimates; replace them with your own averages from the `usage {...}` log lines. At about KSh 130 per dollar:
-
-| | Groq Qwen today (thinking on) | OpenRouter Qwen3.6 35B, reasoning off |
-|---|---|---|
-| One full screen analysis (read + answer) | about KSh 1.3 | about KSh 0.3 |
-
-| Plan | Worst case, long answers | Margin | Worst case, usual answers | Margin |
+| Plan | Price | Worst case | Margin | With lighter answers |
 |---|---|---|---|---|
-| Go (KSh 20/day) | 5.7/day | 71% | 3.6/day | 82% |
-| Lite (KSh 99/week) | 51/week | 47% | 32/week | 67% |
-| Max (KSh 299/month) | 375/month | **-28%** | 232/month | 21% |
-| Pro (KSh 799/month) | 692/month | 12% | 435/month | 44% |
-| Free | 3.5/day | no revenue | 2.2/day | no revenue |
+| Go | KSh 20/day | 4.9/day | 75% | 78% |
+| Lite | KSh 99/week | 52/week | 47% | 53% |
+| Max | KSh 299/month | 442/month | **-51%** | **-33%** |
+| Pro | KSh 799/month | 767/month | 2% | 15% |
+| Free | none | 2.3/day | | 1.6/day |
 
-**Max is the tight one**, because Max now answers with gpt-oss-120b. A member who maxes every limit every single day for 30 days, with long
-answers, would cost more than they pay. Most members use a small part of their limits, but check your real averages after a week. If Max stays
-negative, the options are: lower Max text from 120 to 100 per day, lower Max analyses, raise the Max price (see "Changing a price" in DEPLOY.md), or
-use `--typical` numbers once your logs show they are right.
+**Max and Pro are the tight ones**, mostly because their text actions run on the larger model and their token budgets (300k / 500k a day) are big.
+Most members use a small part of this, so check your real averages after a week. If Max stays negative: lower its `tokens_day` or text count, or raise the price.
+These are my estimates from provider list prices; replace them with numbers from your own logs.
 
-### Before you switch the reader to OpenRouter
-Run `tools/vision_bench.py` on 30-50 of your own screenshots (see the file header). Qwen3.6 35B A3B only has 3B active parameters, so it can
-misread handwriting or dense maths more than a larger model. Stage 2 answers from the text that stage 1 read, so a wrong digit there is a wrong answer.
-If the benchmark is not good enough, keep `VISION_BASE` empty (Groq) and still enjoy the reasoning-off saving.
 
-### New files
-`tools/cost_check.py` (worst-case cost per plan), `tools/vision_bench.py` (compare readers on your screenshots),
-`tests/test_vision_route.py` (routing, key safety, failover, reasoning, one end-to-end run), `tests/test_tools.py`.
-130 tests pass.
+## v20.2: limits hidden from members, plans described in words
+New setting `HIDE_LIMITS` (default **true**). When true, the app is never told the exact allowances, so they are harder to probe and game:
+- `GET /me`: `limits` is `{}`, `remaining` is `{}`, `tokens` is `null`, and a new `allowance` says `"plenty"`, `"low"` (10% or less of any allowance left) or `"out"`.
+- Every finished answer (`done` event) and revision pack carries `remaining: {}` plus `allowance`, instead of counters.
+- When an allowance is used up, the 429 still says which counter (`text`, `visual`, `tokens`) and the period, but no longer the cap number.
+- `GET /plans` returns the Free plan and each paid plan in words instead of the `tiers` table: `tagline`, `includes` ("Everything in Free, and:"),
+  a `features` list, `per` (day / week / month), and a `fine_print` line. Price and id fields are unchanged, so the old app still works.
+- The words come from `app/plancopy.py` and are built from the real limits, so they cannot drift: "About Nx the daily usage of Free" uses the SMALLER of the
+  text-action ratio and the daily-token ratio, rounded down (the token budget is the true cap), and "larger, more capable model" appears only on a plan whose text
+  model really differs from Free. Edit the taglines and the Free feature list in `plancopy.py` to change the wording.
+- `HIDE_LIMITS=false` gives the v20.1 behaviour exactly. `/dev/state` (dev only) still shows numbers. 147 tests pass.
 
-### The desktop app
-No change needed. It already shrinks screenshots to 1568 px wide JPEG before sending, and it already knows the `visual_day` counter.
-One thing to do by hand: if your privacy text in `lib/legal.js` names Groq as the only AI provider, add OpenRouter (and the fallback) as processors of screenshots.
+Be careful what the words promise. They are claims to customers: keep them true when you change `limits.py` or the models (the multiple and the model line update by themselves).

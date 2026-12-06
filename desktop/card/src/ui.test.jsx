@@ -103,3 +103,16 @@ describe('the card', () => {
     expect(window.confirm).toHaveBeenCalled(); expect(window.lysten.custom.remove).toHaveBeenCalledWith('c1');
   });
 });
+
+describe('a screenshot', () => {
+  beforeEach(mount);
+  it('shows your own actions as well as the built-in ones, and running one sends the image', async () => {
+    await act(async () => { handlers.ctx({ text: '', source: 'screen', confidence: 0, preview: 'data:x', shotId: 's9', copyFailed: false, manual: false }); });
+    const titles = [...document.querySelectorAll('.gtitle')].map((n) => n.textContent);
+    expect(titles).toEqual(['Your actions', 'Built-in actions']);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'My custom action' })); });
+    const r = acts[acts.length - 1];
+    expect(r.action).toBe('chat'); expect(r.useImage).toBe(true); expect(r.instruction).toBe('do it');
+  });
+});
+

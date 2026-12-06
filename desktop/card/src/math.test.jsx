@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The card shows plain, readable maths: no \( \), no \[ \], no $x$. And the card's waiting indicator and list numbering.
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { cleanup, render, screen, act } from '@testing-library/react';
 import { cleanMath, MATH_MARK } from './math.js';
 import { toPlain } from './lib.js';
 import { MarkdownAnswer, Thinking } from './Card.jsx';
@@ -85,5 +85,15 @@ describe('waiting indicator', () => {
     act(() => { vi.advanceTimersByTime(2300); });
     expect(screen.getByRole('status').textContent).toBe('Contemplating');
     vi.useRealTimers();
+  });
+});
+
+describe('waiting indicator while in line', () => {
+  it('says how long when it is more than a moment', () => {
+    cleanup();
+    const { rerender } = render(<Thinking phase="queued" wait={12} />);
+    expect(screen.getByRole('status').textContent).toBe('In line, about 12s');
+    rerender(<Thinking phase="queued" wait={1} />);
+    expect(screen.getByRole('status').textContent).toBe('In line');
   });
 });

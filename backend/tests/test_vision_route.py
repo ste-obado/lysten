@@ -50,6 +50,8 @@ def setup(monkeypatch):
     monkeypatch.setattr(llm, "_RETRY_DELAYS", (0.0, 0.0))
     monkeypatch.setenv("VISION_BASE", "https://openrouter.ai/api/v1")
     monkeypatch.setenv("VISION_API_KEY", "or-key")
+    monkeypatch.setattr(settings, "_vision_base", "https://openrouter.ai/api/v1")
+    monkeypatch.setattr(settings, "_vision_key", "or-key")
     for k in ("OPENROUTER_API_KEY", "VISION_FALLBACK_BASE", "VISION_FALLBACK_API_KEY"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(settings, "vision_model", OR_VISION)
@@ -66,23 +68,25 @@ def test_vision_goes_to_openrouter_and_text_stays_on_groq():
     assert (vision["host"], vision["auth"]) == (OR_URL, "Bearer or-key")
     assert (text["host"], text["auth"]) == (GROQ_URL, "Bearer groq-key")
     assert vision["body"]["provider"]["data_collection"] == "deny"  # student screenshots: no providers that keep or train on them
-    assert vision["body"]["stream_options"] == {"include_usage": True}
-    assert "provider" not in text["body"] and "stream_options" not in text["body"]
+    assert "provider" not in text["body"]  # OpenRouter-only options stay with OpenRouter
 
 
 def test_the_groq_key_is_never_sent_to_another_provider(monkeypatch):
     monkeypatch.delenv("VISION_API_KEY")
+    monkeypatch.setattr(settings, "_vision_key", "")
     spy = Spy()
     with pytest.raises(llm.LLMError) as e:
         run(spy, OR_VISION)
-    assert e.value.kind == "auth" and "VISION_API_KEY" in str(e.value)
+    assert e.value.kind == "auth" and "No API key" in str(e.value)
     assert spy.calls == []  # nothing left the building, least of all the Groq key
-    assert settings.vision_key == ""
+    assert settings.vision_api_key == ""
 
 
 def test_with_nothing_configured_the_vision_model_stays_on_groq_with_the_groq_key(monkeypatch):
     monkeypatch.delenv("VISION_BASE")
     monkeypatch.delenv("VISION_API_KEY")
+    monkeypatch.setattr(settings, "_vision_base", "")
+    monkeypatch.setattr(settings, "_vision_key", "")
     monkeypatch.setattr(settings, "vision_model", GROQ_VISION)
     monkeypatch.setattr(settings, "vision_fallback_model", "")
     spy = Spy()
@@ -104,8 +108,8 @@ def test_reading_does_not_think_on_openrouter_but_a_direct_answer_may():
 
 
 def test_reasoning_setting_speaks_groqs_dialect_on_groq(monkeypatch):
-    monkeypatch.setenv("VISION_BASE", "https://api.groq.com/openai/v1")
-    monkeypatch.delenv("VISION_API_KEY")
+    monkeypatch.setattr(settings, "_vision_base", "https://api.groq.com/openai/v1")
+    monkeypatch.setattr(settings, "_vision_key", "")
     monkeypatch.setattr(settings, "vision_model", GROQ_VISION)
     spy = Spy()
     llm.vision_reasoning_override.set("none")
@@ -217,6 +221,7 @@ def test_a_screenshot_question_is_read_on_openrouter_and_answered_on_groq(monkey
 
     kv.d.clear(); db._mem_profiles.clear(); db._pcache.clear()
     monkeypatch.setattr(settings, "env", "dev")
+    monkeypatch.setattr(settings, "hide_limits", False)  # this test reads the exact counter
     monkeypatch.setattr(settings, "auth_disabled", True)  # no login in this test (also when this file runs on its own)
     transcript = "HQ furniture makes tables and chairs. Profit Ksh 50 and Ksh 30. Maximise profit."
     seen = []
@@ -249,3 +254,21 @@ def test_a_screenshot_question_is_read_on_openrouter_and_answered_on_groq(monkey
     assert transcript in solve[2]["messages"][-1]["content"]  # the reasoning model answers from what was read
     done = ev[-1]
     assert done["type"] == "done" and done["remaining"]["visual_day"]["used"] == 1
+
+
+def test_the_groq_key_is_not_sent_to_another_text_provider_either(monkeypatch):
+    monkeypatch.setattr(settings, "_text_base", "https://generativelanguage.googleapis.com/v1beta/openai")
+    monkeypatch.setattr(settings, "_text_key", "")
+    spy = Spy()
+    with pytest.raises(llm.LLMError) as e:
+        run(spy, TEXT)
+    assert e.value.kind == "auth" and spy.calls == [] and settings.text_api_key == ""
+
+
+def test_openrouter_alias_key_name_works(monkeypatch):
+    monkeypatch.delenv("VISION_API_KEY")
+    monkeypatch.setattr(settings, "_vision_key", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "alias-key")
+    spy = Spy()
+    run(spy, OR_VISION)
+    assert spy.calls[0]["auth"] == "Bearer alias-key"

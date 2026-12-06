@@ -107,7 +107,13 @@ label.check input { width: auto; margin: 0; accent-color: var(--ink); }
 .meter { height: 4px; margin-top: 4px; border-radius: 4px; background: var(--line); overflow: hidden; }
 .meter i { display: block; height: 100%; background: var(--ink); }
 .meter.low i { background: var(--danger); }
-.plan { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.plan { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.plan-body { flex: 1; min-width: 0; }
+.plan .tagline { margin-top: 2px; font-size: 13px; }
+.plan .feat { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 3px; font-size: 12.5px; color: var(--mute); }
+.plan .feat li::before { content: "\2713"; margin-right: 7px; color: var(--ink); }
+.meter-top .warn { color: var(--danger); }
+.hint.fine { margin-top: 10px; font-size: 11.5px; }
 .plan strong { font-family: var(--display); font-weight: 600; }
 
 .devstate { padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); white-space: pre-wrap; font: 12px/1.6 Consolas, monospace; }

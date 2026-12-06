@@ -58,8 +58,8 @@ def _route(base: str, key: str, is_vision: bool) -> Route:
 def route_for(model: str) -> Route:
     """The vision model goes to the vision provider; every text model stays on Groq."""
     if model == settings.vision_model and model not in settings.all_text_models:
-        return _route(settings.vision_base, settings.vision_key, True)
-    return _route(settings.groq_base, settings.groq_api_key, False)
+        return _route(settings.vision_base, settings.vision_api_key, True)
+    return _route(settings.text_base, settings.text_api_key, False)
 
 
 def _fallback_route(model: str) -> tuple[str, Route] | None:
@@ -109,6 +109,10 @@ def fallback_model(model: str) -> str | None:
     """Groq limits are per model, so when one is rate limited the sibling of the same family is usually free."""
     if model not in settings.all_text_models:
         return None  # the vision model has its own stand-in (VISION_FALLBACK_MODEL), see stream_chat
+    if settings.text_fallback_model and settings.text_fallback_model != model:
+        return settings.text_fallback_model  # TEXT_FALLBACK_MODEL
+    if settings.text_base.rstrip("/") != settings.groq_base.rstrip("/"):
+        return None  # the sibling trick below only fits Groq's model names
     other = settings.pro_text_model if model != settings.pro_text_model else settings.text_model
     return other if other and other != model else None
 
@@ -190,9 +194,7 @@ async def _stream_once(
     model: str, messages: list[dict], max_tokens: int | None, usage: dict | None, route: Route
 ) -> AsyncIterator[str]:
     if not route.key:
-        raise LLMError(
-            "VISION_API_KEY is not set" if route.is_vision and route.kind != "groq" else "GROQ_API_KEY is not set", "auth"
-        )
+        raise LLMError(f"No API key is set for {route.label} (GROQ_API_KEY, or TEXT_API_KEY / VISION_API_KEY)", "auth")
     payload = {
         "model": model,
         "messages": messages,
@@ -200,8 +202,6 @@ async def _stream_once(
         "max_tokens": min(max_tokens or settings.max_output_tokens, max(settings.max_output_tokens, settings.max_doc_tokens)),
         "temperature": 0.3,
     }
-    if route.kind != "groq":
-        payload["stream_options"] = {"include_usage": True}  # so the real token counts come back, as they do from Groq
     effort = reasoning_override.get() or settings.reasoning_effort
     if route.is_vision:
         payload.update(_reasoning_params(route, vision_reasoning_override.get() or settings.vision_reasoning))
@@ -246,8 +246,11 @@ async def _stream_once(
             alt = fallback_model(payload["model"]) if r.status_code == 429 else None
             if alt:
                 payload["model"] = alt  # a different model has its own limit
-                if "reasoning_effort" not in payload and effort and alt in settings.all_text_models:
-                    payload["reasoning_effort"] = effort
+                if alt in settings.all_text_models:
+                    if effort:
+                        payload["reasoning_effort"] = effort
+                else:
+                    payload.pop("reasoning_effort", None)  # a stand-in that does not think (e.g. Gemma) would refuse the parameter
             await asyncio.sleep(min(ra, 4.0) if ra else _RETRY_DELAYS[attempt])
             attempt += 1
             continue
@@ -256,6 +259,7 @@ async def _stream_once(
         if r.status_code in (400, 404):
             log.error("%s rejected the request or model %s: %s", route.label, payload["model"], body)
         raise LLMError(f"{route.label} {r.status_code}: {body}", _kind(r.status_code), r.status_code, ra)
+    emitted = 0
     try:
         async for line in r.aiter_lines():
             if not line.startswith("data: "):
@@ -280,7 +284,13 @@ async def _stream_once(
             except (KeyError, IndexError):
                 continue
             if delta:
+                emitted += len(delta)
                 yield delta
+        if usage is not None and not usage.get("prompt_tokens"):
+            # Some providers report no token counts while streaming. Estimate, so usage logs and the daily token budget stay honest.
+            usage["prompt_tokens"] = estimate_tokens(messages)
+            usage["completion_tokens"] = emitted // 3 + 1
+            usage["estimated"] = True
 
     finally:
         await cm.__aexit__(None, None, None)
