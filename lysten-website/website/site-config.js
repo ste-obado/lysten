@@ -13,5 +13,5 @@ window.LYSTEN = {
   // Contact form delivery. Paste a form-service endpoint (for example a Formspree URL such as
   // "https://formspree.io/f/xxxxxxxx") and the form is sent from the page. Leave empty to open the visitor's
   // email app with the message filled in (needs supportEmail). The privacy policy says which one you use.
-  formEndpoint: ""
+  formEndpoint: "https://formspree.io/f/mwlbkrrj"
 };
