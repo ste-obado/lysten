@@ -7,6 +7,11 @@ window.LYSTEN = {
   githubRepo: "CHANGE-ME/CHANGE-ME",
   files: { win: "Lysten-Setup.exe", appimage: "Lysten.AppImage", deb: "lysten_amd64.deb" },
 
+  // Where the Lysten for Business dashboard is hosted. The website has no login of its own: every
+  // "Log in" / "Get started" button sends people straight to the dashboard's sign-in page.
+  // For local testing run the dashboard (npm run dev) and keep this. For production use e.g. "https://app.yourdomain.com".
+  dashboardUrl: "http://localhost:5174",
+
   // A support address someone reads. Used for the footer, the privacy pages and as the form's fallback.
   supportEmail: "", // Pending: "support@lysten" is not a complete, routable email address yet.
 

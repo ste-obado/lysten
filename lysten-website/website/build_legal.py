@@ -1,4 +1,4 @@
-"""Rebuilds website/privacy.html and website/terms.html from docs/privacy-policy-draft.md and docs/terms-draft.md.
+"""Rebuilds the four legal pages (privacy, terms, business-privacy, business-terms) from the matching drafts in docs/.
 
 Edit the markdown (fill in every [bracket]), then run:   python website/build_legal.py
 It prints how many [bracketed] placeholders are left. Do not publish until that is 0.
@@ -58,7 +58,8 @@ def body(md):
 
 
 total = 0
-for md_name, page_name in (("privacy-policy-draft.md", "privacy.html"), ("terms-draft.md", "terms.html")):
+for md_name, page_name in (("privacy-policy-draft.md", "privacy.html"), ("terms-draft.md", "terms.html"),
+                           ("business-privacy-policy-draft.md", "business-privacy.html"), ("business-terms-draft.md", "business-terms.html")):
     md = (here.parent / "docs" / md_name).read_text(encoding="utf-8")
     page = (here / page_name).read_text(encoding="utf-8")
     head, rest = page.split(MARK, 1)

@@ -10,6 +10,11 @@
     if (cfg.supportEmail) { el.href = "mailto:" + cfg.supportEmail; el.textContent = cfg.supportEmail; } else { el.hidden = true; }
   });
 
+  // ---- link to the Lysten for Business dashboard (set dashboardUrl in site-config.js)
+  $$("[data-dashboard]").forEach((a) => {
+    if (cfg.dashboardUrl) { a.href = cfg.dashboardUrl; a.rel = "noopener"; }
+  });
+
   // ---- mark the current page in the menu
   const here = location.pathname.split("/").pop() || "index.html";
   $$("nav .links a[href]").forEach((a) => { if (a.getAttribute("href").split("#")[0] === here) a.setAttribute("aria-current", "page"); });
@@ -43,7 +48,10 @@
 
   // ---- contact form
   const form = $("#contactForm");
-  if (!form) return;
+  if (form) initContact(form);
+  initPrivacyChoices();
+
+  function initContact(form) {
   const status = $("#status");
   const say = (kind, text) => { status.hidden = false; status.dataset.kind = kind; status.textContent = text; status.scrollIntoView({ block: "nearest" }); };
   const topic = $("#topic");
@@ -113,7 +121,10 @@
     }
   });
 
+  }
+
   // ---- privacy choices (stored in localStorage; no tracking cookies or trackers are installed)
+  function initPrivacyChoices() {
   const banner = $("#cookieBanner"), backdrop = $("#cookieBackdrop");
   const consentKey = "lysten_site_privacy_preferences_v1";
   const readConsent = () => { try { return JSON.parse(localStorage.getItem(consentKey) || "null"); } catch (_) { return null; } };
@@ -140,5 +151,6 @@
     $("#cookieClose").addEventListener("click", () => { backdrop.hidden = true; });
     backdrop.addEventListener("click", (e) => { if (e.target === backdrop) backdrop.hidden = true; });
     $$("[data-cookie-settings]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); openPreferences(); }));
+  }
   }
 })();

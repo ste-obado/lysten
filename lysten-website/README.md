@@ -33,3 +33,9 @@ Static files: upload the `website/` folder to any web host (GitHub Pages, Netlif
 5. Test the website on desktop and mobile, including contact form, downloads, privacy links and consent preferences.
 
 The cookie panel is a preference interface, not a legal compliance certification. Have the final privacy and terms documents reviewed for the jurisdictions where you offer Lysten.
+
+## Site structure (updated)
+`index.html` products hub - `lysten.html` desktop app (the old home page) - `business.html` Lysten for Business -
+`download.html`, `contact.html` - legal pages built from `docs/`: `privacy.html`, `terms.html`, `business-privacy.html`, `business-terms.html`
+(`python website/build_legal.py` rebuilds all four). Set `dashboardUrl` in `site-config.js` so the Business buttons open your dashboard.
+The business plan table mirrors `app/security/plans.py`. The cookie banner now runs on every page (before, it only started on the contact page).

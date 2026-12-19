@@ -136,3 +136,15 @@ h1 .beta { font-size:12px; margin-left:8px; position:relative; top:-3px; }
 .always-on { font-size:13px; color:var(--text-2); white-space:nowrap; }
 .cookie-close { position:absolute; right:18px; top:14px; border:0; background:transparent; color:var(--text); font-size:27px; cursor:pointer; }
 @media(max-width:680px) { .cookie-banner { left:10px; right:10px; bottom:10px; display:block; } .cookie-actions { margin-top:12px; } .cookie-actions .btn { flex:1; justify-content:center; } }
+
+/* ---- products hub and business page ---- */
+.products { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.card.product { position: relative; display: flex; flex-direction: column; text-decoration: none; color: inherit; border: 1px solid transparent; transition: border-color .15s, transform .15s; }
+a.card.product:hover { border-color: var(--text); transform: translateY(-2px); }
+.card.product .more { margin-top: auto; padding-top: 14px; font-weight: 600; font-size: 14px; color: var(--text); }
+.card.product.soon { background: transparent; border: 1px dashed var(--border-strong); }
+.pill { align-self: flex-start; font-size: 12px; font-weight: 600; border-radius: 999px; padding: 1px 10px; margin-bottom: 10px; background: var(--inv-bg); color: var(--inv-text); }
+.pill.muted { background: transparent; color: var(--text-2); border: 1px solid var(--border-strong); }
+footer .flinks { display: flex; flex-direction: column; gap: 4px; align-items: flex-end; text-align: right; }
+@media (max-width: 600px) { footer .flinks { align-items: flex-start; text-align: left; } nav .links { gap: 14px; } }
+nav .links a.btn.primary { color: var(--inv-text); }
