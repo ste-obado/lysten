@@ -4,4 +4,4 @@
   X-Frame-Options: DENY
   Permissions-Policy: camera=(), microphone=(), geolocation=()
   Strict-Transport-Security: max-age=31536000
-  Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' https://static.cloudflareinsights.com https://britney-hose-knee-hip.trycloudflare.com https://formspree.io https://api.formspree.io; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://britney-hose-knee-hip.trycloudflare.com https://formspree.io https://api.formspree.io; upgrade-insecure-requests
+  Content-Security-Policy: base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' https://static.cloudflareinsights.com https://britney-hose-knee-hip.trycloudflare.com https://formspree.io https://api.formspree.io; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://britney-hose-knee-hip.trycloudflare.com https://formspree.io https://api.formspree.io; upgrade-insecure-requests
